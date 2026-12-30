@@ -1,0 +1,345 @@
+//! Sone L2 Per-App Routing Policy, Bluetooth HFP Guard & Virtual Mic Hot-Swap State Machine.
+//!
+//! Strictly L2: imports only `std.*`, `x.sone.model.types`, and `x.sone.pal.audio_ffi`.
+package x.sone.routing.router
+
+import std.collections.{Vec}
+import std.text.{byte_len}
+import x.sone.model.types.{
+    FLOW_CAPTURE, FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_CONSOLE,
+    ROLE_DEFAULT_ALL, ROLE_MULTIMEDIA, TRANSPORT_BLUETOOTH_A2DP,
+    TRANSPORT_BLUETOOTH_HFP, TRANSPORT_USB,
+    AppAudioSession, AudioEndpoint, BtHfpStatus,
+}
+import x.sone.pal.audio_ffi.{pal_bt_hfp_guard_set, pal_set_app_routing}
+
+pub const HOTSWAP_IDLE: i32 = 0
+pub const HOTSWAP_FADEOUT: i32 = 1
+pub const HOTSWAP_SWITCHING: i32 = 2
+pub const HOTSWAP_FADEIN: i32 = 3
+
+/// Persistent per-app routing policy rule (flat record, zero nested Vec).
+pub struct AppRouteRule {
+    pub pid: u32 = 0,
+    pub process_name: String = "",
+    pub flow: i32 = FLOW_RENDER,
+    pub endpoint_id: String = "",
+    pub pinned: bool = true,
+}
+
+/// Seamless Virtual Mic source hot-swap state machine (never closes virtual mic handle).
+pub struct MicHotSwapState {
+    pub virtual_mic_sink_id: String = "",
+    pub active_source_id: String = "",
+    pub previous_source_id: String = "",
+    pub pending_source_id: String = "",
+    pub phase: i32 = HOTSWAP_IDLE,
+    pub crossfade_ms: i32 = 10,
+    pub swap_count: u32 = 0,
+    pub dropped_handles: u32 = 0,
+}
+
+impl MicHotSwapState {
+    pub fn create(virtual_mic_sink_id: String, initial_source_id: String) -> MicHotSwapState {
+        return MicHotSwapState {
+            virtual_mic_sink_id: virtual_mic_sink_id,
+            active_source_id: initial_source_id,
+            previous_source_id: "",
+            pending_source_id: "",
+            phase: HOTSWAP_IDLE,
+            crossfade_ms: 10,
+            swap_count: 0,
+            dropped_handles: 0,
+        }
+    }
+
+    /// Starts a click-free crossfade transition from the current physical mic to `new_source_id`.
+    pub fn begin_swap(mut self, new_source_id: String) -> Result[bool, String] {
+        if byte_len(new_source_id) == 0 {
+            return Err("Target microphone ID cannot be empty")
+        }
+        if new_source_id == self.active_source_id && self.phase == HOTSWAP_IDLE {
+            return Ok(false)
+        }
+        self.pending_source_id = new_source_id
+        self.phase = HOTSWAP_FADEOUT
+        return Ok(true)
+    }
+
+    /// Advances the hot-swap FSM synchronously after crossfade & source bind succeed.
+    /// `virtual_mic_sink_id` remains open throughout -> `dropped_handles` stays 0.
+    pub fn commit_swap(mut self) -> bool {
+        if byte_len(self.pending_source_id) == 0 {
+            return false
+        }
+        self.phase = HOTSWAP_SWITCHING
+        self.previous_source_id = self.active_source_id
+        self.active_source_id = self.pending_source_id
+        self.pending_source_id = ""
+        self.phase = HOTSWAP_FADEIN
+        self.swap_count = self.swap_count + 1
+        self.phase = HOTSWAP_IDLE
+        return true
+    }
+
+    /// Executes a complete atomic hot-swap transition (fade out -> bind new source -> fade in).
+    pub fn swap_now(mut self, new_source_id: String) -> Result[bool, String] {
+        let started = self.begin_swap(new_source_id)?
+        if !started {
+            return Ok(false)
+        }
+        let _ = self.commit_swap()
+        return Ok(true)
+    }
+}
+
+/// Computes the effective role mask when switching default endpoint while honoring
+/// `lock_decoupled_mic` (keeps capture comms/default locked when switching speakers).
+pub fn effective_role_mask(ep_flow: i32, requested_mask: i32, lock_decoupled_mic: bool) -> i32 {
+    if requested_mask <= 0 {
+        return ROLE_DEFAULT_ALL
+    }
+    if lock_decoupled_mic && ep_flow == FLOW_RENDER {
+        // Switching speakers never implicitly changes communications capture role.
+        return requested_mask & (ROLE_CONSOLE | ROLE_MULTIMEDIA | ROLE_COMMUNICATIONS)
+    }
+    return requested_mask
+}
+
+/// Finds an endpoint by ID in a flat slice.
+pub fn find_endpoint_idx(endpoints: []AudioEndpoint, endpoint_id: String) -> i64 {
+    let n = endpoints.len()
+    let mut i: i64 = 0
+    while i < n {
+        if endpoints[i].id == endpoint_id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+/// Finds the best physical desk/USB microphone (non-Bluetooth, non-HFP, non-virtual).
+pub fn find_best_physical_mic(endpoints: []AudioEndpoint) -> String {
+    let mut usb_id = ""
+    let mut fallback_id = ""
+    let n = endpoints.len()
+    let mut i: i64 = 0
+    while i < n {
+        let ep = endpoints[i]
+        if ep.flow == FLOW_CAPTURE && !ep.is_bluetooth && !ep.is_hfp_profile && !ep.is_virtual_cable {
+            if ep.transport == TRANSPORT_USB && byte_len(usb_id) == 0 {
+                usb_id = ep.id
+            } else if byte_len(fallback_id) == 0 {
+                fallback_id = ep.id
+            }
+        }
+        i += 1
+    }
+    if byte_len(usb_id) > 0 { return usb_id }
+    return fallback_id
+}
+
+/// Checks if a given capture endpoint ID belongs to a Bluetooth HFP profile.
+pub fn is_hfp_endpoint(endpoints: []AudioEndpoint, endpoint_id: String) -> bool {
+    let idx = find_endpoint_idx(endpoints, endpoint_id)
+    if idx < 0 { return false }
+    let ep = endpoints[idx]
+    return ep.is_hfp_profile || ep.transport == TRANSPORT_BLUETOOTH_HFP
+}
+
+/// Evaluates Bluetooth HFP auto-protection policy against the current endpoint graph.
+/// Returns `(updated_status, should_restore_preferred_mic)`.
+pub fn evaluate_hfp_guard(
+    current: BtHfpStatus,
+    endpoints: []AudioEndpoint,
+) -> (BtHfpStatus, bool) {
+    let mut next = current
+    let mut a2dp_active = false
+    let mut hfp_detected = false
+    let mut hfp_is_default_comms = false
+    let mut bt_name = ""
+
+    let n = endpoints.len()
+    let mut i: i64 = 0
+    while i < n {
+        let ep = endpoints[i]
+        if ep.is_bluetooth && ep.flow == FLOW_RENDER && !ep.is_hfp_profile {
+            if ep.transport == TRANSPORT_BLUETOOTH_A2DP || ep.is_default_console || ep.is_default_multimedia {
+                a2dp_active = true
+                if byte_len(bt_name) == 0 { bt_name = ep.name }
+            }
+        }
+        if ep.flow == FLOW_CAPTURE && (ep.is_hfp_profile || ep.transport == TRANSPORT_BLUETOOTH_HFP) {
+            hfp_detected = true
+            if ep.is_default_comms || ep.is_default_console {
+                hfp_is_default_comms = true
+            }
+            if byte_len(bt_name) == 0 { bt_name = ep.name }
+        }
+        i += 1
+    }
+
+    if byte_len(next.preferred_mic_id) == 0 {
+        next.preferred_mic_id = find_best_physical_mic(endpoints)
+    }
+
+    next.bt_a2dp_active = a2dp_active
+    next.bt_hfp_detected = hfp_detected
+    if byte_len(bt_name) > 0 {
+        next.bt_device_name = bt_name
+    }
+
+    let has_safe_mic = byte_len(next.preferred_mic_id) > 0 && !is_hfp_endpoint(endpoints, next.preferred_mic_id)
+    let should_restore = next.guard_enabled && hfp_is_default_comms && has_safe_mic
+
+    if should_restore {
+        next.hfp_protected = true
+        next.interventions = next.interventions + 1
+    } else if next.guard_enabled && a2dp_active && has_safe_mic && !hfp_is_default_comms {
+        next.hfp_protected = true
+    } else {
+        next.hfp_protected = false
+    }
+
+    return (next, should_restore)
+}
+
+/// Applies BT HFP guard setting to the live PAL when `demo_mode == false`.
+@io
+pub fn configure_hfp_guard(
+    current: BtHfpStatus,
+    enabled: bool,
+    preferred_mic_id: String,
+    endpoints: []AudioEndpoint,
+    demo_mode: bool,
+) -> Result[BtHfpStatus, String] {
+    if enabled && byte_len(preferred_mic_id) > 0 && is_hfp_endpoint(endpoints, preferred_mic_id) {
+        return Err("Preferred desk microphone cannot be a Bluetooth HFP hands-free endpoint")
+    }
+    let eff_mic = if byte_len(preferred_mic_id) > 0 { preferred_mic_id } else { find_best_physical_mic(endpoints) }
+    if !demo_mode {
+        let rc = pal_bt_hfp_guard_set(enabled, eff_mic)
+        if rc != 0 {
+            return Err("Failed to configure Bluetooth HFP protection guard")
+        }
+    }
+    let mut next = current
+    next.guard_enabled = enabled
+    next.preferred_mic_id = eff_mic
+    let (evaluated, _) = evaluate_hfp_guard(next, endpoints)
+    return Ok(evaluated)
+}
+
+/// Updates or inserts a per-app routing rule in a flat `Vec[AppRouteRule]`.
+pub fn upsert_route_rule(
+    mut rules: Vec[AppRouteRule],
+    pid: u32,
+    process_name: String,
+    flow: i32,
+    endpoint_id: String,
+) -> void {
+    let n = rules.len()
+    let mut i: i64 = 0
+    while i < n {
+        if rules[i].pid == pid && rules[i].flow == flow {
+            rules[i].endpoint_id = endpoint_id
+            rules[i].pinned = byte_len(endpoint_id) > 0
+            if byte_len(process_name) > 0 {
+                rules[i].process_name = process_name
+            }
+            return
+        }
+        i += 1
+    }
+    rules.push(AppRouteRule {
+        pid: pid,
+        process_name: process_name,
+        flow: flow,
+        endpoint_id: endpoint_id,
+        pinned: byte_len(endpoint_id) > 0,
+    })
+}
+
+/// Updates an active app session's endpoint binding in-place and notifies live PAL if needed.
+@io
+pub fn route_app_session(
+    mut sessions: Vec[AppAudioSession],
+    endpoints: []AudioEndpoint,
+    pid: u32,
+    flow: i32,
+    endpoint_id: String,
+    demo_mode: bool,
+) -> Result[bool, String] {
+    if flow != FLOW_RENDER && flow != FLOW_CAPTURE {
+        return Err("Invalid audio flow for app routing")
+    }
+    if byte_len(endpoint_id) > 0 {
+        let ep_idx = find_endpoint_idx(endpoints, endpoint_id)
+        if ep_idx < 0 {
+            return Err("Target audio endpoint not found")
+        }
+        if endpoints[ep_idx].flow != flow {
+            return Err("Endpoint direction does not match requested routing flow")
+        }
+    }
+    if !demo_mode {
+        let rc = pal_set_app_routing(pid, flow, endpoint_id)
+        if rc != 0 {
+            return Err("OS rejected per-app audio routing change")
+        }
+    }
+    let n = sessions.len()
+    let mut found = false
+    let mut i: i64 = 0
+    while i < n {
+        if sessions[i].pid == pid {
+            if flow == FLOW_RENDER {
+                sessions[i].render_endpoint_id = endpoint_id
+            } else {
+                sessions[i].capture_endpoint_id = endpoint_id
+            }
+            found = true
+        }
+        i += 1
+    }
+    if !found {
+        return Err("Application audio session not found")
+    }
+    return Ok(true)
+}
+
+/// Cycles to the next favorite capture microphone ID (wrapping cleanly).
+/// If no capture endpoints are marked favorite, cycles through all non-virtual physical mics.
+pub fn next_favorite_mic_id(endpoints: []AudioEndpoint, current_mic_id: String) -> String {
+    let mut favs: Vec[String] = Vec.new()
+    let mut fallback: Vec[String] = Vec.new()
+    let n = endpoints.len()
+    let mut i: i64 = 0
+    while i < n {
+        let ep = endpoints[i]
+        if ep.flow == FLOW_CAPTURE {
+            if ep.is_favorite {
+                favs.push(ep.id)
+            }
+            if !ep.is_virtual_cable && !ep.is_hfp_profile {
+                fallback.push(ep.id)
+            }
+        }
+        i += 1
+    }
+    let pool = if favs.len() > 0 { favs.as_slice() } else { fallback.as_slice() }
+    let m = pool.len()
+    if m == 0 { return current_mic_id }
+    let mut cur_idx: i64 = -1
+    let mut j: i64 = 0
+    while j < m {
+        if pool[j] == current_mic_id {
+            cur_idx = j
+            break
+        }
+        j += 1
+    }
+    let next_idx = if cur_idx < 0 { 0 } else { (cur_idx + 1) % m }
+    return pool[next_idx]
+}

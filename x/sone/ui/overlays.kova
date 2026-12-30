@@ -1,0 +1,890 @@
+//! Sone L4 High-Craft Overlays — Command Palette (Ctrl+K), Tray Quick-Switch
+//! Popover (`--popover`), Onboarding Wizard (`--onboarding`), SafeTriangle Submenu,
+//! ToolbarTooltipGroup, and Sidebar-Anchored Toast.
+//!
+//! Strictly enforces De-AI-ify Craft C101-C106:
+//!   - Flush 0px margin search inside popovers (zero boxed search in box)
+//!   - Zero horizontal group divider lines (pure vertical whitespace)
+//!   - 40px rows, concentric active highlight radius = max(2, outer - inset)
+//!   - Monochrome line icons, bare shortcut hints, color only for signal dots
+//!   - Floating glass panels (1px top specular highlight + wide soft ambient shadow)
+package x.sone.ui.overlays
+
+import std.collections.{Vec}
+import std.fmt.{fmt_i64}
+import std.text.{byte_at, byte_len}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{
+    BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD,
+    FLOW_CAPTURE, FLOW_RENDER,
+}
+import x.sone.ui.layout.{SoneLayout, rect_contains, tooltip_clamped_x}
+import x.sone.ui.motion.{SoneMotion, TOAST_DANGER, TOAST_SUCCESS, TOAST_WARNING}
+import x.sone.ui.theme.{
+    SoneTheme, paint_capsule_slider, paint_concentric_pill, paint_fiber_conduit,
+    paint_mirror_waveform_ribbon, paint_signal_dot_pill, paint_sone_logo,
+    paint_twin_sine_oscilloscope,
+}
+import x.ui.{SurfaceRect}
+import x.ui.kit.vector_icons.{IconId, paint_icon}
+import x.ui.math_util.{clamp01_f32, max_f32}
+import x.ui.paint.{Brush, GradientStop, GradientStopList, Paint, Painter, RRect}
+import x.ui.shadcn.components.{bounds, label_width, paint_label}
+import x.ui.shadcn.craft.{
+    CRAFT_PALETTE_INSET, CRAFT_PALETTE_OUTER_RADIUS, CRAFT_ROW_HEIGHT,
+    CraftPaletteConfig, CraftPaletteItem, FloatingGlassStyle, ToolbarTooltipGroup,
+    concentric_radius, hit_test_craft_palette, lum_active_bg,
+    paint_craft_command_palette, paint_floating_glass_panel,
+}
+import x.ui.shadcn.sidebar_widgets.{InlineWaveState, paint_inline_waveform}
+import x.ui.shadcn.theme.{alpha_tint}
+
+pub const POPOVER_OUTER_RADIUS: f32 = 16.0
+pub const POPOVER_INSET: f32 = 6.0
+
+pub struct PopoverHit {
+    pub kind: String = "",
+    pub id: String = "",
+    pub slot_idx: i64 = -1,
+    pub value: f32 = 0.0,
+}
+
+pub struct IntentAssets {
+    pub quick_switch_id: u64 = 0,
+    pub dual_cinema_id: u64 = 0,
+    pub virtual_mic_id: u64 = 0,
+    pub app_routing_id: u64 = 0,
+}
+
+fn intent_image_id(assets: IntentAssets, intent: String) -> u64 {
+    if intent == "dual_cinema" { return assets.dual_cinema_id }
+    if intent == "virtual_mic" { return assets.virtual_mic_id }
+    if intent == "app_routing" { return assets.app_routing_id }
+    return assets.quick_switch_id
+}
+
+pub struct OnboardHit {
+    pub kind: String = "",
+    pub tier: i32 = 0,
+    pub intent: String = "",
+}
+
+/// Intent-driven preset mapping: returns (profile_id, landing_view_name).
+pub fn onboarding_intent_target(intent: String) -> (String, String) {
+    if intent == "dual_cinema" { return ("dual_bt_cinema", "sync") }
+    if intent == "virtual_mic" { return ("focus_call", "studio") }
+    if intent == "app_routing" { return ("studio_desk", "routing") }
+    return ("desk_quick", "studio")
+}
+
+pub fn palette_config() -> CraftPaletteConfig {
+    return CraftPaletteConfig {
+        outer_radius: CRAFT_PALETTE_OUTER_RADIUS,
+        row_inset: CRAFT_PALETTE_INSET,
+        row_height: CRAFT_ROW_HEIGHT,
+        search_height: 48.0,
+        group_gap_y: 12.0,
+        max_visible_rows: 7,
+        placeholder: "Search devices, profiles, or actions...",
+        use_backdrop_blur: true,
+    }
+}
+
+pub fn build_palette_items(engine: SoneEngine, t: SoneTheme, query: String) -> Vec[CraftPaletteItem] {
+    let mut items: Vec[CraftPaletteItem] = Vec.new()
+    let mut all: Vec[CraftPaletteItem] = Vec.new()
+
+    all.push(CraftPaletteItem {
+        group: "Actions",
+        icon: IconId.Activity,
+        title: if engine.global_mic_muted { "Unmute global microphone" } else { "Mute global microphone" },
+        subtitle: "12ms click-free ramp",
+        shortcut: "Ctrl+Shift+M",
+        status_dot_rgba: if engine.global_mic_muted { t.accent_mute } else { t.accent_live },
+    })
+    all.push(CraftPaletteItem {
+        group: "Actions",
+        icon: IconId.ArrowUpDown,
+        title: "Cycle favorite microphone",
+        subtitle: "Zero-drop virtual bus swap",
+        shortcut: "Alt+F1",
+    })
+    all.push(CraftPaletteItem {
+        group: "Actions",
+        icon: IconId.Sliders,
+        title: if engine.sync_running { "Stop Dual-Bluetooth sync" } else { "Start Dual-Bluetooth sync" },
+        subtitle: "ASRC clock-drift lock",
+        shortcut: "Ctrl+2",
+        status_dot_rgba: if engine.sync_running { t.accent_bt } else { 0 },
+    })
+
+    // Outputs
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() {
+        let ep = engine.endpoints[i]
+        if ep.flow == FLOW_RENDER {
+            all.push(CraftPaletteItem {
+                group: "Outputs",
+                icon: IconId.Play,
+                title: ep.name,
+                subtitle: if ep.is_default_console { "Default output" } else { "" },
+                shortcut: "",
+                status_dot_rgba: if ep.is_default_console { t.accent_live } else if ep.is_bluetooth { t.accent_bt } else { 0 },
+            })
+        }
+        i = i + 1
+    }
+
+    // Inputs
+    let mut j: i64 = 0
+    while j < engine.endpoints.len() {
+        let ep = engine.endpoints[j]
+        if ep.flow == FLOW_CAPTURE {
+            all.push(CraftPaletteItem {
+                group: "Inputs",
+                icon: IconId.Activity,
+                title: ep.name,
+                subtitle: if ep.is_default_console { "Default mic" } else { "" },
+                shortcut: "",
+                status_dot_rgba: if ep.is_default_console { t.accent_live } else { 0 },
+            })
+        }
+        j = j + 1
+    }
+
+    let q_empty = byte_len(query) == 0
+    let mut k: i64 = 0
+    while k < all.len() {
+        if q_empty || ascii_contains_ci(all[k].title, query) || ascii_contains_ci(all[k].group, query) {
+            items.push(all[k])
+        }
+        k = k + 1
+    }
+    return move items
+}
+
+fn ascii_lower(b: i64) -> i64 {
+    return if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn ascii_contains_ci(hay: String, needle: String) -> bool {
+    let hn = byte_len(hay)
+    let nn = byte_len(needle)
+    if nn == 0 { return true }
+    if nn > hn { return false }
+    let mut i: i64 = 0
+    while i <= hn - nn {
+        let mut matched = true
+        let mut j: i64 = 0
+        while j < nn {
+            if ascii_lower(byte_at(hay, i + j)) != ascii_lower(byte_at(needle, j)) {
+                matched = false
+                break
+            }
+            j = j + 1
+        }
+        if matched { return true }
+        i = i + 1
+    }
+    return false
+}
+
+/// De-AI-ified Command Palette overlay (`Ctrl+K`).
+pub fn paint_command_palette_overlay(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    engine: SoneEngine,
+    query: String,
+    selected_idx: i64,
+    hovered_idx: i64,
+    dpi: f32,
+) -> void {
+    // Calm backdrop scrim
+    p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(if t.is_dark { 0x00000066 } else { 0x09090b24 }))
+    let items = build_palette_items(engine, t, query)
+    paint_craft_command_palette(
+        mut p, t.base, lay.palette_rect,
+        query, items.as_slice(),
+        selected_idx, hovered_idx,
+        palette_config(), dpi,
+    )
+}
+
+pub fn hit_test_palette_overlay(lay: SoneLayout, engine: SoneEngine, t: SoneTheme, query: String, mx: f32, my: f32) -> i64 {
+    let items = build_palette_items(engine, t, query)
+    return hit_test_craft_palette(lay.palette_rect, items.as_slice(), palette_config(), mx, my)
+}
+
+/// Sleek 360x520 Tray Quick-Switch Glass Flyout (`--popover` & native tray popup).
+/// Purpose-built for 90% daily usage (1-second mic swap, mute, Dual-BT nudge):
+///   - Top: Active mic header + live InlineWaveBar + Hard-Mute + quiet A2DP Safe dot
+///   - Flush 40px favorite mic rows (1-click glitch-free Virtual Mic hot-swap)
+///   - Middle: Dual Sync toggle revealing both BT faders + live thin meters + (-5 / +38ms / +5) nudge
+///   - Footer: Bare scene pills (`Cinema · Call · Desk`) + quiet `Open Studio`
+pub fn paint_tray_popover_overlay(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    // Subtle backdrop scrim only when rendered inside the main studio window
+    if lay.w > lay.popover_rect.w + 40.0 {
+        p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(if t.is_dark { 0x0000004c } else { 0x09090b1a }))
+    }
+
+    let r = lay.popover_rect
+    let glass = FloatingGlassStyle {
+        radius: POPOVER_OUTER_RADIUS,
+        blur_sigma: 22.0,
+        use_backdrop_blur: true,
+        elevation: 1.0,
+    }
+    paint_floating_glass_panel(mut p, t.base, r, glass, dpi)
+
+    let inner_r = concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET)
+    let x = r.x + POPOVER_INSET + 12.0
+    let w = r.w - (POPOVER_INSET + 12.0) * 2.0
+    let mut y = r.y + 14.0
+
+    // 1) Top Instant Mic Strip: Sone mark + quiet `A2DP Safe` dot + Hard-Mute pill
+    paint_sone_logo(mut p, t, x, y + 12.0, 18.0, dpi)
+    paint_label(mut p, x + 26.0, y + 12.0, "Sone", 14.0, t.primary_text, true)
+
+    let a2dp_col = if engine.hfp.guard_enabled { t.accent_bt } else { t.meta_text }
+    let a2dp_lbl = if engine.hfp.guard_enabled { "A2DP Safe" } else { "HFP off" }
+    let aw = label_width(a2dp_lbl, 10.5, true)
+    let a2dp_x = x + 70.0
+    p.draw_circle(a2dp_x, y + 12.0, 2.8, Paint.fill(a2dp_col))
+    paint_label(mut p, a2dp_x + 8.0, y + 12.0, a2dp_lbl, 10.5, a2dp_col, true)
+    let _ = aw
+
+    let mute_w: f32 = 82.0
+    let mute_r = bounds(x + w - mute_w, y, mute_w, 26.0)
+    let mcol = if engine.global_mic_muted { t.accent_mute } else { t.accent_live }
+    p.draw_rrect(RRect.uniform(mute_r, 13.0), Paint.fill(alpha_tint(mcol, if engine.global_mic_muted { 44 } else { 24 })))
+    p.draw_circle(mute_r.x + 14.0, mute_r.y + 13.0, 3.0, Paint.fill(mcol))
+    let m_lbl = if engine.global_mic_muted { "Muted" } else { "Mute" }
+    paint_label(mut p, mute_r.x + 24.0, mute_r.y + 13.0, m_lbl, 11.5, mcol, true)
+
+    y = y + 34.0
+
+    // Live active-mic waveform bar (calm visual confidence)
+    paint_inline_waveform(
+        mut p, t.base, bounds(x, y, w, 18.0),
+        motion.output_wave,
+        if engine.global_mic_muted { t.accent_mute } else { t.accent_live },
+        dpi,
+    )
+    y = y + 28.0 // Pure whitespace (C103 — zero horizontal divider!)
+
+    // Flush 40px favorite mic rows (1 click = glitch-free Virtual Mic hot-swap)
+    paint_label(mut p, x, y, "Microphone · Virtual Mic locked", 10.5, t.meta_text, false)
+    y = y + 12.0
+    let mut mic_shown: i64 = 0
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() && mic_shown < 3 {
+        let ep = engine.endpoints[i]
+        if ep.flow == FLOW_CAPTURE {
+            let rr = bounds(r.x + POPOVER_INSET, y, r.w - POPOVER_INSET * 2.0, 40.0)
+            let is_sel = ep.is_default_console
+            let is_hov = hover_kind == "pop_mic" && hover_idx == i
+            if is_sel || is_hov {
+                p.draw_rrect(RRect.uniform(rr, inner_r), Paint.fill(if is_sel { lum_active_bg(t.base) } else { t.hover_fill }))
+            }
+            paint_icon(mut p, IconId.Activity, rr.x + 12.0, rr.y + 12.0, 15.0, if is_sel { t.primary_text } else { t.icon_text }, dpi)
+            let depth = p.push_clip_rect(bounds(rr.x + 34.0, rr.y, rr.w - 64.0, rr.h))
+            paint_label(mut p, rr.x + 34.0, rr.y + 20.0, ep.name, 12.5, t.primary_text, is_sel)
+            p.pop_clip_rect(depth)
+            if is_sel {
+                p.draw_circle(rr.x + rr.w - 16.0, rr.y + 20.0, 3.0, Paint.fill(t.accent_live))
+            }
+            y = y + 40.0
+            mic_shown = mic_shown + 1
+        }
+        i = i + 1
+    }
+
+    y = y + 14.0 // Pure whitespace (C103)
+
+    // 2) Output & Dual-BT One-Click Toggle
+    paint_label(mut p, x, y, "Dual sync output", 10.5, t.meta_text, false)
+    let st_lbl = if engine.sync_running { "Locked" } else { "Off" }
+    let st_col = if engine.sync_running { t.accent_bt } else { t.meta_text }
+    paint_label(mut p, x + w - label_width(st_lbl, 10.5, true), y, st_lbl, 10.5, st_col, true)
+    y = y + 14.0
+
+    let tog_r = bounds(r.x + POPOVER_INSET, y, r.w - POPOVER_INSET * 2.0, 38.0)
+    p.draw_rrect(RRect.uniform(tog_r, inner_r), Paint.fill(if engine.sync_running { alpha_tint(t.accent_bt, 30) } else { t.hover_fill }))
+    if engine.sync_running {
+        p.draw_rrect(RRect.uniform(tog_r, inner_r), Paint.stroke_inside(alpha_tint(t.accent_bt, 90), 1.0))
+    }
+    paint_icon(mut p, IconId.Sliders, tog_r.x + 12.0, tog_r.y + 11.0, 15.0, if engine.sync_running { t.accent_bt } else { t.icon_text }, dpi)
+    paint_label(mut p, tog_r.x + 34.0, tog_r.y + 19.0, if engine.sync_running { "Dual Sync active" } else { "Enable Dual Sync" }, 12.5, t.primary_text, true)
+    // Inline switch pill indicator on the right
+    let sw_r = bounds(tog_r.x + tog_r.w - 42.0, tog_r.y + 11.0, 28.0, 16.0)
+    p.draw_rrect(RRect.uniform(sw_r, 8.0), Paint.fill(if engine.sync_running { t.accent_bt } else { t.track_bg }))
+    p.draw_circle(if engine.sync_running { sw_r.x + 20.0 } else { sw_r.x + 8.0 }, sw_r.y + 8.0, 6.0, Paint.fill(0xffffffff))
+    y = y + 48.0
+
+    // Independent BT headphone faders + thin live meters + inline (-5 / +38ms / +5) quick-nudge
+    let mut si: i64 = 0
+    while si < engine.sync_targets.len() && si < 2 {
+        let tgt = engine.sync_targets[si]
+        let acc = if si == 0 { t.accent_live } else { t.accent_bt }
+        let depth = p.push_clip_rect(bounds(x, y - 4.0, w - 92.0, 18.0))
+        paint_label(mut p, x, y + 6.0, tgt.label, 12.0, t.primary_text, false)
+        p.pop_clip_rect(depth)
+        let pct_txt = fmt_i64(builtin.lossy_to[i64](tgt.gain_scalar * 100.0 + 0.5)) + "%"
+        paint_label(mut p, x + w - label_width(pct_txt, 11.0, false), y + 6.0, pct_txt, 11.0, t.meta_text, false)
+        paint_capsule_slider(mut p, t, bounds(x, y + 18.0, w, 18.0), clamp01_f32(tgt.gain_scalar / 1.5), acc, tgt.muted, hover_kind == "pop_vol" && hover_idx == si, dpi)
+        // Thin live meter beneath fader
+        let m_val: f32 = if tgt.muted { 0.0 } else if si == 0 { motion.meter_a_l } else { motion.meter_b_l }
+        p.draw_rrect(RRect.uniform(bounds(x, y + 38.0, w, 3.0), 1.5), Paint.fill(t.track_bg))
+        if m_val > 0.01 && motion.metering_enabled {
+            p.draw_rrect(RRect.uniform(bounds(x, y + 38.0, w * clamp01_f32(m_val), 3.0), 1.5), Paint.fill(acc))
+        }
+        y = y + 50.0
+        si = si + 1
+    }
+
+    // Inline quick-nudge sync pill (-5ms | +38ms | +5ms)
+    let delay_b: i64 = if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 }
+    let nudge_pill = bounds(x, y - 2.0, w, 28.0)
+    p.draw_rrect(RRect.uniform(nudge_pill, 14.0), Paint.fill(if t.is_dark { 0xffffff09 } else { 0x09090b07 }))
+    paint_label(mut p, nudge_pill.x + 14.0, nudge_pill.y + 14.0, "Sync nudge", 11.0, t.meta_text, false)
+    let n_mid = nudge_pill.x + nudge_pill.w * 0.5 + 32.0
+    paint_label(mut p, n_mid - 58.0, nudge_pill.y + 14.0, "-5 ms", 11.0, t.icon_text, false)
+    let d_lbl = "+" + fmt_i64(delay_b) + " ms"
+    paint_label(mut p, n_mid - label_width(d_lbl, 11.5, true) * 0.5 + 6.0, nudge_pill.y + 14.0, d_lbl, 11.5, t.accent_bt, true)
+    paint_label(mut p, nudge_pill.x + nudge_pill.w - 46.0, nudge_pill.y + 14.0, "+5 ms", 11.0, t.icon_text, false)
+
+    // 3) Quiet Footer Anchor: bare scene pills (`Cinema · Call · Desk`) + `Open Studio`
+    let fy = r.y + r.h - 28.0
+    let scenes: [3]String = ["Cinema", "Call", "Desk"]
+    let mut sx = x
+    let mut sci: i64 = 0
+    while sci < 3 {
+        let active_sc = sci == 0 && engine.sync_running
+        paint_label(mut p, sx, fy, scenes[sci], 11.5, if active_sc { t.primary_text } else { t.meta_text }, active_sc)
+        sx = sx + label_width(scenes[sci], 11.5, active_sc) + 14.0
+        sci = sci + 1
+    }
+    let open_lbl = "Open Studio"
+    paint_label(mut p, x + w - label_width(open_lbl, 11.5, true), fy, open_lbl, 11.5, t.primary_text, true)
+}
+
+pub fn hit_test_tray_popover(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f32) -> PopoverHit {
+    let r = lay.popover_rect
+    if !rect_contains(r, mx, my) { return PopoverHit { kind: "outside" } }
+
+    let x = r.x + POPOVER_INSET + 12.0
+    let w = r.w - (POPOVER_INSET + 12.0) * 2.0
+    let mut y = r.y + 14.0
+
+    // Top mute pill
+    if rect_contains(bounds(x + w - 82.0, y, 82.0, 26.0), mx, my) {
+        return PopoverHit { kind: "pop_mute" }
+    }
+    y = y + 34.0 + 28.0 + 12.0
+
+    // Favorite mic rows
+    let mut mic_shown: i64 = 0
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() && mic_shown < 3 {
+        let ep = engine.endpoints[i]
+        if ep.flow == FLOW_CAPTURE {
+            if rect_contains(bounds(r.x + POPOVER_INSET, y, r.w - POPOVER_INSET * 2.0, 40.0), mx, my) {
+                return PopoverHit { kind: "pop_mic", id: ep.id, slot_idx: i }
+            }
+            y = y + 40.0
+            mic_shown = mic_shown + 1
+        }
+        i = i + 1
+    }
+
+    // Dual Sync toggle
+    y = y + 14.0 + 14.0
+    if rect_contains(bounds(r.x + POPOVER_INSET, y, r.w - POPOVER_INSET * 2.0, 38.0), mx, my) {
+        return PopoverHit { kind: "pop_sync_toggle" }
+    }
+    y = y + 48.0
+
+    // Per-BT quick volume sliders
+    let mut si: i64 = 0
+    while si < engine.sync_targets.len() && si < 2 {
+        if rect_contains(bounds(x, y + 14.0, w, 24.0), mx, my) {
+            let ratio = clamp01_f32((mx - x) / max_f32(1.0, w))
+            return PopoverHit { kind: "pop_vol", slot_idx: si, value: ratio * 1.5 }
+        }
+        y = y + 50.0
+        si = si + 1
+    }
+
+    // Quick-nudge pill (-5 / +5 ms)
+    let nudge_pill = bounds(x, y - 2.0, w, 28.0)
+    if rect_contains(nudge_pill, mx, my) {
+        if mx > nudge_pill.x + nudge_pill.w * 0.65 {
+            return PopoverHit { kind: "pop_nudge", slot_idx: 1, value: 5.0 }
+        }
+        return PopoverHit { kind: "pop_nudge", slot_idx: 1, value: -5.0 }
+    }
+
+    // Footer Open Studio
+    if rect_contains(bounds(x + w - 96.0, r.y + r.h - 42.0, 96.0, 30.0), mx, my) {
+        return PopoverHit { kind: "pop_open" }
+    }
+    // Footer scene quick pills
+    let fy = r.y + r.h - 40.0
+    if rect_contains(bounds(x, fy, 160.0, 26.0), mx, my) {
+        let rel = mx - x
+        if rel < 50.0 { return PopoverHit { kind: "pop_scene", id: "dual_bt_cinema" } }
+        if rel < 92.0 { return PopoverHit { kind: "pop_scene", id: "focus_call" } }
+        return PopoverHit { kind: "pop_scene", id: "studio_desk" }
+    }
+    return PopoverHit {}
+}
+
+/// Intent-Driven Adaptive Onboarding Wizard (`--onboarding`).
+/// Step 0: Sleek two-column studio sheet (left: 4 intent cards, right: Codex hardware showcase).
+/// Step 1: Widescreen 16:9 hardware banner + dynamically tailored setup branch.
+pub fn paint_onboarding_overlay(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    engine: SoneEngine,
+    step: i32,
+    intent: String,
+    assets: IntentAssets,
+    dpi: f32,
+) -> void {
+    p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(if t.is_dark { 0x00000088 } else { 0x09090b2e }))
+    let r = lay.onboard_rect
+    paint_floating_glass_panel(mut p, t.base, r, FloatingGlassStyle {
+        radius: 18.0,
+        blur_sigma: 24.0,
+        use_backdrop_blur: true,
+        elevation: 1.0,
+    }, dpi)
+
+    let x = r.x + 28.0
+    let w = r.w - 56.0
+    let img_id = intent_image_id(assets, intent)
+
+    if step == 0 {
+        let left_w: f32 = 428.0
+        let right_x = x + left_w + 26.0
+        let right_w = w - left_w - 26.0
+        let mut y = r.y + 28.0
+
+        // Header: Sone brand glyph + step dots
+        paint_sone_logo(mut p, t, x, y + 10.0, 22.0, dpi)
+        paint_label(mut p, x + 32.0, y + 10.0, "Welcome to Sone", 18.0, t.primary_text, true)
+        p.draw_circle(x + left_w - 18.0, y + 10.0, 4.2, Paint.fill(t.accent_live))
+        p.draw_circle(x + left_w - 4.0, y + 10.0, 3.0, Paint.fill(t.track_bg))
+
+        y = y + 40.0
+        paint_label(mut p, x, y, "What would you like Sone to do?", 15.0, t.primary_text, true)
+        paint_label(mut p, x, y + 22.0, "Pick a starting workflow — controls adapt automatically.", 12.0, t.meta_text, false)
+        y = y + 48.0
+
+        let ids: [4]String = ["quick_switch", "dual_cinema", "virtual_mic", "app_routing"]
+        let titles: [4]String = [
+            "Quick mic & speaker switching",
+            "Dual Bluetooth movie sync",
+            "Glitch-free call & stream mic",
+            "Per-app audio routing",
+        ]
+        let descs: [4]String = [
+            "1-second tray switching — zero driver required.",
+            "Two Bluetooth headsets synced with phone control.",
+            "Lock Zoom/Discord/OBS with Hi-Fi BT protection.",
+            "Route Chrome, games & calls to separate outputs.",
+        ]
+        let dots: [4]u32 = [t.accent_live, t.accent_bt, t.accent_warn, t.icon_text]
+        let mut ii: i64 = 0
+        while ii < 4 {
+            let active = intent == ids[ii]
+            let cr = bounds(x, y + builtin.lossy_to[f32](ii) * 70.0, left_w, 60.0)
+            p.draw_rrect(RRect.uniform(cr, 12.0), Paint.fill(if active { alpha_tint(dots[ii], 24) } else if t.is_dark { 0xffffff07 } else { 0x09090b05 }))
+            if active {
+                p.draw_rrect(RRect.uniform(cr, 12.0), Paint.stroke_inside(alpha_tint(dots[ii], 118), 1.0))
+            }
+            paint_intent_hardware_art(mut p, t, bounds(cr.x + 12.0, cr.y + 11.0, 56.0, 38.0), ids[ii], active, dpi)
+            paint_label(mut p, cr.x + 78.0, cr.y + 21.0, titles[ii], 13.0, t.primary_text, true)
+            paint_label(mut p, cr.x + 78.0, cr.y + 40.0, descs[ii], 11.2, t.meta_text, false)
+            if active {
+                p.draw_circle(cr.x + cr.w - 18.0, cr.y + 30.0, 4.0, Paint.fill(dots[ii]))
+            }
+            ii = ii + 1
+        }
+
+        // Right column: Concentric obsidian hardware showcase panel
+        let show_r = bounds(right_x, r.y + 28.0, right_w, r.h - 102.0)
+        p.draw_rrect(RRect.uniform(show_r, 14.0), Paint.fill(0x06090fff))
+        p.draw_rrect(RRect.uniform(show_r, 14.0), Paint.stroke_inside(0xffffff14, 1.0))
+
+        // 16:9 dark-studio hardware illustration (or pure-vector fallback)
+        let img_h: f32 = 216.0
+        let img_r = bounds(show_r.x + 8.0, show_r.y + 8.0, show_r.w - 16.0, img_h)
+        if img_id != 0 {
+            let depth = p.push_clip_rrect(RRect.uniform(img_r, 10.0))
+            p.draw_image(img_id, img_r.x, img_r.y, img_r.w, img_r.h, 1.0, 1, 10.0)
+            // Soft bottom scrim blending illustration seamlessly into #06090F panel
+            p.draw_rect(bounds(img_r.x, img_r.y + img_r.h - 54.0, img_r.w, 54.0), Paint {
+                brush: Brush.LinearGradient {
+                    x0: img_r.x, y0: img_r.y + img_r.h - 54.0, x1: img_r.x, y1: img_r.y + img_r.h,
+                    stops: GradientStopList.from_slice([
+                        GradientStop { offset: 0.0, rgba8: 0x06090f00 },
+                        GradientStop { offset: 1.0, rgba8: 0x06090fff },
+                    ][0..2]),
+                },
+            })
+            p.pop_clip_rrect(depth)
+        } else {
+            paint_twin_sine_oscilloscope(mut p, t, bounds(img_r.x + 12.0, img_r.y + 72.0, img_r.w - 24.0, 60.0), 0.55, 0.8, false)
+        }
+
+        // Subtle 1px top specular sheen inside showcase card
+        p.draw_rect(bounds(show_r.x + 20.0, show_r.y + 1.0, show_r.w - 40.0, 1.0), Paint.fill(0xffffff22))
+
+        // Caption explaining what Sone will configure for selected intent
+        let cap_x = show_r.x + 22.0
+        let cap_y = show_r.y + img_h + 26.0
+        let cap_title = if intent == "dual_cinema" {
+            "Dual-BT cinema sync preset"
+        } else if intent == "virtual_mic" {
+            "Call & stream mic preset"
+        } else if intent == "app_routing" {
+            "Per-app patchbay preset"
+        } else {
+            "Zero-driver tray switcher"
+        }
+        let cap_line1 = if intent == "dual_cinema" {
+            "Streams system audio simultaneously to both"
+        } else if intent == "virtual_mic" {
+            "Locks Zoom, Discord & OBS to Sone Virtual Mic"
+        } else if intent == "app_routing" {
+            "Pins Chrome, calls & music to separate devices"
+        } else {
+            "Pins favorite mics & speakers to the tray flyout"
+        }
+        let cap_line2 = if intent == "dual_cinema" {
+            "headsets with 0-400ms offset, ASRC drift lock"
+        } else if intent == "virtual_mic" {
+            "so hot-swapping physical mics never drops calls."
+        } else if intent == "app_routing" {
+            "with live per-app volume meters and dropdowns."
+        } else {
+            "with instant Ctrl+Shift+M mute and 0% idle CPU."
+        }
+        let cap_badge = if intent == "dual_cinema" {
+            "Headphone A + B · Phone remote :8095"
+        } else if intent == "virtual_mic" {
+            "Hi-Fi BT A2DP Shield · 12ms soft mute"
+        } else if intent == "app_routing" {
+            "Tier 0 / Tier 1 / Tier 2 Virtual Bus"
+        } else {
+            "Instant · No driver or admin needed"
+        }
+        let cap_acc = if intent == "dual_cinema" { t.accent_bt } else if intent == "virtual_mic" { t.accent_warn } else { t.accent_live }
+
+        paint_label(mut p, cap_x, cap_y, cap_title, 14.5, 0xf4f4f6ff, true)
+        paint_label(mut p, cap_x, cap_y + 24.0, cap_line1, 11.8, 0x9ca3afff, false)
+        paint_label(mut p, cap_x, cap_y + 42.0, cap_line2, 11.8, 0x9ca3afff, false)
+        paint_signal_dot_pill(mut p, t, bounds(cap_x, cap_y + 66.0, show_r.w - 44.0, 28.0), cap_acc, 28, dpi)
+        p.draw_circle(cap_x + 14.0, cap_y + 80.0, 3.0, Paint.fill(cap_acc))
+        paint_label(mut p, cap_x + 25.0, cap_y + 80.0, cap_badge, 11.0, cap_acc, true)
+    } else {
+        // Step 2: Widescreen 16:9 Codex hardware banner blended seamlessly into card
+        let banner_h: f32 = 166.0
+        let banner_r = bounds(x, r.y + 22.0, w, banner_h)
+        p.draw_rrect(RRect.uniform(banner_r, 14.0), Paint.fill(0x06090fff))
+        if img_id != 0 {
+            let depth = p.push_clip_rrect(RRect.uniform(banner_r, 14.0))
+            p.draw_image(img_id, banner_r.x, banner_r.y, banner_r.w, banner_r.h, 1.0, 1, 14.0)
+            p.draw_rect(bounds(banner_r.x, banner_r.y + banner_h - 68.0, banner_r.w, 68.0), Paint {
+                brush: Brush.LinearGradient {
+                    x0: banner_r.x, y0: banner_r.y + banner_h - 68.0, x1: banner_r.x, y1: banner_r.y + banner_h,
+                    stops: GradientStopList.from_slice([
+                        GradientStop { offset: 0.0, rgba8: 0x06090f00 },
+                        GradientStop { offset: 1.0, rgba8: 0x0f1016f2 },
+                    ][0..2]),
+                },
+            })
+            p.pop_clip_rrect(depth)
+        } else {
+            paint_twin_sine_oscilloscope(mut p, t, bounds(banner_r.x + 24.0, banner_r.y + 52.0, banner_r.w - 48.0, 62.0), 0.14, 0.8, true)
+        }
+        p.draw_rrect(RRect.uniform(banner_r, 14.0), Paint.stroke_inside(0xffffff16, 1.0))
+
+        // Overlay crisp header inside lower-left of widescreen banner
+        let mut y = banner_r.y + banner_h - 32.0
+        paint_sone_logo(mut p, t, x + 20.0, y + 8.0, 20.0, dpi)
+        paint_label(mut p, x + 48.0, y + 8.0, "Welcome to Sone", 16.5, 0xf4f4f6ff, true)
+        p.draw_circle(x + w - 34.0, y + 8.0, 3.0, Paint.fill(0xffffff38))
+        p.draw_circle(x + w - 20.0, y + 8.0, 4.2, Paint.fill(t.accent_live))
+
+        y = banner_r.y + banner_h + 20.0
+        let col_w = (w - 18.0) * 0.5
+        if intent == "dual_cinema" {
+            paint_label(mut p, x, y, "Dual Bluetooth Movie Sync", 15.0, t.primary_text, true)
+            paint_label(mut p, x, y + 22.0, "Two headphones ready — adjust delay until Pulse Calibrate clicks fuse into one.", 12.0, t.meta_text, false)
+            y = y + 44.0
+            paint_onboard_tier_row(mut p, t, bounds(x, y, col_w, 64.0), "Headphone A · Sony WH-1000XM5", "Primary reference stream · 0 ms baseline", true, "Synced", t.accent_live, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x + col_w + 18.0, y, col_w, 64.0), "Headphone B · AirPods Pro 2", "Fine-tuned delay + ASRC clock-drift lock", true, "+38 ms", t.accent_bt, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x, y + 76.0, col_w, 64.0), "Virtual speaker pipe", if engine.bus.tier1_available { "Tier 1 signed virtual speaker detected" } else { "Tier 0 zero-driver WASAPI loopback" }, false, if engine.bus.tier1_available { "Tier 1" } else { "Tier 0" }, t.accent_bt, dpi)
+            paint_onboard_feature(mut p, t, bounds(x + col_w + 18.0, y + 76.0, col_w, 64.0), "Phone remote enabled (:8095)", "Both listeners tune volume & ms offset on phone.", t.accent_warn, dpi)
+        } else if intent == "virtual_mic" {
+            paint_label(mut p, x, y, "Glitch-Free Call & Stream Mic", 15.0, t.primary_text, true)
+            paint_label(mut p, x, y + 22.0, "Apps stay locked to Sone Virtual Mic while you hot-swap physical mics anytime.", 12.0, t.meta_text, false)
+            y = y + 44.0
+            paint_onboard_tier_row(mut p, t, bounds(x, y, w, 58.0), "Virtual driver bus", if engine.bus.tier1_available { "Signed virtual audio driver detected" } else { "Optional Tier 1 driver unlocks full virtual mic" }, engine.bus.tier1_available, if engine.bus.tier1_available { "Ready" } else { "Guide" }, t.accent_live, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x, y + 68.0, col_w, 64.0), "Primary desk mic · Shure MV7", "12ms click-free soft-mute + noise gate armed", true, "Active", t.accent_live, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x + col_w + 18.0, y + 68.0, col_w, 64.0), "Keep BT in Hi-Fi Stereo (A2DP)", "Blocks 8 kHz HFP downgrade during calls", engine.hfp.guard_enabled, if engine.hfp.guard_enabled { "On" } else { "Off" }, t.accent_bt, dpi)
+        } else if intent == "app_routing" {
+            paint_label(mut p, x, y, "Per-App Audio Routing", 15.0, t.primary_text, true)
+            paint_label(mut p, x, y + 22.0, "Starter output assignments for your active apps — change anytime.", 12.0, t.meta_text, false)
+            y = y + 44.0
+            paint_onboard_feature(mut p, t, bounds(x, y, col_w, 60.0), "Chrome  ->  Sone Virtual Speaker", "Movies & tabs routed to dual-BT fan-out.", t.accent_bt, dpi)
+            paint_onboard_feature(mut p, t, bounds(x + col_w + 18.0, y, col_w, 60.0), "Discord & Zoom  ->  Sony WH-1000XM5", "Calls stay crisp in stereo with desk mic.", t.accent_live, dpi)
+            paint_onboard_feature(mut p, t, bounds(x, y + 72.0, col_w, 60.0), "OBS Studio  ->  Studio Monitors", "Monitoring isolated from browser and calls.", t.accent_warn, dpi)
+            paint_onboard_feature(mut p, t, bounds(x + col_w + 18.0, y + 72.0, col_w, 60.0), "3-tier bus summary", "Tier 0 ready · Tier 1 signed cable detected.", t.icon_text, dpi)
+        } else {
+            paint_label(mut p, x, y, "Zero-Driver Quick Switch Ready", 15.0, t.primary_text, true)
+            paint_label(mut p, x, y + 22.0, "No virtual driver needed — switch devices in 1 second from your tray.", 12.0, t.meta_text, false)
+            y = y + 44.0
+            paint_onboard_tier_row(mut p, t, bounds(x, y, w, 58.0), "Favorite mics · Shure MV7 & Elgato Wave:3", "Shown directly in the bottom-right tray flyout", true, "2 pinned", t.accent_live, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x, y + 68.0, col_w, 64.0), "Global hard-mute hotkey", "Click-free 12ms mute ramp anywhere", true, "Ctrl+Shift+M", t.accent_bt, dpi)
+            paint_onboard_tier_row(mut p, t, bounds(x + col_w + 18.0, y + 68.0, col_w, 64.0), "Close-to-tray flyout", "Sleeps silently in tray at 0% idle CPU", true, "Enabled", t.accent_live, dpi)
+        }
+    }
+
+    // Bottom navigation: quiet Back / Skip & explore everything / Continue / Launch preset
+    let by = r.y + r.h - 54.0
+    if step > 0 {
+        let back_r = bounds(x, by, 92.0, 36.0)
+        paint_concentric_pill(mut p, t, back_r, 18.0, 6.0, false, true, 0, dpi)
+        paint_label(mut p, back_r.x + 30.0, by + 18.0, "Back", 12.5, t.primary_text, false)
+    } else {
+        paint_label(mut p, x, by + 18.0, "Skip & explore everything", 12.0, t.meta_text, false)
+    }
+    let next_lbl = if step == 0 { "Continue" } else { "Launch preset" }
+    let nw: f32 = if step == 0 { 124.0 } else { 148.0 }
+    let next_r = bounds(x + w - nw, by, nw, 36.0)
+    p.draw_rrect(RRect.uniform(next_r, 10.0), Paint.fill(t.accent_live))
+    paint_label(mut p, next_r.x + (nw - label_width(next_lbl, 12.5, true)) * 0.5, by + 18.0, next_lbl, 12.5, 0x09090bff, true)
+}
+
+fn paint_intent_hardware_art(
+    mut p: Painter,
+    t: SoneTheme,
+    r: SurfaceRect,
+    intent: String,
+    active: bool,
+    dpi: f32,
+) -> void {
+    let _ = dpi
+    let shell_bg: u32 = if t.is_dark { 0xffffff09 } else { 0x09090b06 }
+    p.draw_rrect(RRect.uniform(r, 9.0), Paint.fill(shell_bg))
+    let line_col: u32 = if active { t.primary_text } else { t.icon_text }
+    let cy = r.y + r.h * 0.5
+    if intent == "quick_switch" {
+        // Condenser mic capsule + concentric emerald ring + rotary volume dial
+        p.draw_circle(r.x + 19.0, cy, 11.0, Paint.stroke_center(alpha_tint(t.accent_live, if active { 150 } else { 65 }), 1.2))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 15.0, cy - 8.0, 8.0, 13.0), 4.0), Paint.stroke_center(line_col, 1.4))
+        p.draw_rect(bounds(r.x + 18.3, cy + 5.0, 1.4, 5.0), Paint.fill(line_col))
+        p.draw_circle(r.x + 41.0, cy, 7.0, Paint.stroke_center(line_col, 1.4))
+        p.draw_circle(r.x + 43.8, cy - 2.8, 1.6, Paint.fill(t.accent_live))
+    } else if intent == "dual_cinema" {
+        // Over-ear headphone + wireless earbud linked by converging cyan/emerald waves
+        p.draw_circle(r.x + 12.0, cy + 1.0, 6.2, Paint.stroke_center(line_col, 1.4))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 10.0, cy - 3.0, 4.0, 8.0), 2.0), Paint.fill(t.accent_live))
+        paint_fiber_conduit(mut p, r.x + 19.0, cy - 3.0, r.x + 37.0, cy + 2.0, t.accent_bt, 0.52, active)
+        paint_fiber_conduit(mut p, r.x + 19.0, cy + 4.0, r.x + 37.0, cy - 1.0, t.accent_live, 0.35, active)
+        p.draw_circle(r.x + 44.0, cy, 5.5, Paint.stroke_center(line_col, 1.4))
+        p.draw_rect(bounds(r.x + 43.2, cy + 4.5, 1.6, 5.5), Paint.fill(t.accent_bt))
+    } else if intent == "virtual_mic" {
+        // Broadcast mic + glowing translucent glass acoustic shield prism + spectrum bars
+        p.draw_rrect(RRect.uniform(bounds(r.x + 9.0, cy - 7.0, 8.0, 14.0), 4.0), Paint.stroke_center(line_col, 1.4))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 23.0, cy - 11.0, 10.0, 22.0), 4.0), Paint.fill(alpha_tint(t.accent_warn, if active { 48 } else { 22 })))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 23.0, cy - 11.0, 10.0, 22.0), 4.0), Paint.stroke_inside(alpha_tint(t.accent_warn, if active { 180 } else { 90 }), 1.2))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 39.0, cy - 4.0, 2.2, 8.0), 1.0), Paint.fill(t.accent_live))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 43.5, cy - 8.0, 2.2, 16.0), 1.0), Paint.fill(t.accent_live))
+        p.draw_rrect(RRect.uniform(bounds(r.x + 48.0, cy - 5.0, 2.2, 10.0), 1.0), Paint.fill(t.accent_live))
+    } else {
+        // 3-lane luminous Bezier patchbay routing signal beads into output nodes
+        p.draw_circle(r.x + 9.0, cy - 7.0, 2.2, Paint.fill(t.icon_text))
+        p.draw_circle(r.x + 9.0, cy, 2.2, Paint.fill(t.accent_live))
+        p.draw_circle(r.x + 9.0, cy + 7.0, 2.2, Paint.fill(t.accent_bt))
+        paint_fiber_conduit(mut p, r.x + 12.0, cy - 7.0, r.x + 42.0, cy - 4.0, t.accent_bt, 0.45, active)
+        paint_fiber_conduit(mut p, r.x + 12.0, cy, r.x + 42.0, cy + 6.0, t.accent_live, 0.72, active)
+        paint_fiber_conduit(mut p, r.x + 12.0, cy + 7.0, r.x + 42.0, cy - 4.0, t.accent_warn, 0.30, active)
+        p.draw_rrect(RRect.uniform(bounds(r.x + 43.0, cy - 8.0, 7.0, 7.0), 2.0), Paint.stroke_center(line_col, 1.2))
+        p.draw_circle(r.x + 46.5, cy + 6.0, 3.6, Paint.stroke_center(line_col, 1.2))
+    }
+}
+
+fn paint_onboard_feature(mut p: Painter, t: SoneTheme, r: SurfaceRect, title: String, desc: String, dot: u32, dpi: f32) -> void {
+    p.draw_rrect(RRect.uniform(r, 12.0), Paint.fill(if t.is_dark { 0xffffff07 } else { 0x09090b05 }))
+    p.draw_circle(r.x + 20.0, r.y + r.h * 0.5, 4.0, Paint.fill(dot))
+    paint_label(mut p, r.x + 36.0, r.y + r.h * 0.36, title, 12.8, t.primary_text, true)
+    paint_label(mut p, r.x + 36.0, r.y + r.h * 0.70, desc, 11.2, t.meta_text, false)
+    let _ = dpi
+}
+
+fn paint_onboard_tier_row(mut p: Painter, t: SoneTheme, r: SurfaceRect, title: String, desc: String, active: bool, badge: String, accent: u32, dpi: f32) -> void {
+    p.draw_rrect(RRect.uniform(r, 12.0), Paint.fill(if active { alpha_tint(accent, 22) } else if t.is_dark { 0xffffff07 } else { 0x09090b05 }))
+    if active {
+        p.draw_rrect(RRect.uniform(r, 12.0), Paint.stroke_inside(alpha_tint(accent, 110), 1.0))
+    }
+    paint_label(mut p, r.x + 18.0, r.y + 21.0, title, 12.8, t.primary_text, true)
+    paint_label(mut p, r.x + 18.0, r.y + 39.0, desc, 11.2, t.meta_text, false)
+    let bw = label_width(badge, 10.5, true) + 18.0
+    paint_signal_dot_pill(mut p, t, bounds(r.x + r.w - 16.0 - bw, r.y + 18.0, bw, 22.0), accent, if active { 38 } else { 18 }, dpi)
+    paint_label(mut p, r.x + r.w - 16.0 - bw + 9.0, r.y + 29.0, badge, 10.5, accent, true)
+}
+
+pub fn hit_test_onboarding(lay: SoneLayout, step: i32, mx: f32, my: f32) -> OnboardHit {
+    let r = lay.onboard_rect
+    if !rect_contains(r, mx, my) { return OnboardHit { kind: "close" } }
+    let x = r.x + 28.0
+    let w = r.w - 56.0
+    let by = r.y + r.h - 54.0
+    if step > 0 && rect_contains(bounds(x, by, 92.0, 36.0), mx, my) {
+        return OnboardHit { kind: "back" }
+    }
+    if step == 0 && rect_contains(bounds(x, by, 210.0, 36.0), mx, my) {
+        return OnboardHit { kind: "skip" }
+    }
+    let nw: f32 = if step == 0 { 124.0 } else { 148.0 }
+    if rect_contains(bounds(x + w - nw, by, nw, 36.0), mx, my) {
+        return OnboardHit { kind: if step == 0 { "next" } else { "finish" } }
+    }
+    if step == 0 {
+        let ids: [4]String = ["quick_switch", "dual_cinema", "virtual_mic", "app_routing"]
+        let y0 = r.y + 28.0 + 40.0 + 48.0
+        let left_w: f32 = 428.0
+        let mut ii: i64 = 0
+        while ii < 4 {
+            if rect_contains(bounds(x, y0 + builtin.lossy_to[f32](ii) * 70.0, left_w, 60.0), mx, my) {
+                return OnboardHit { kind: "intent", intent: ids[ii] }
+            }
+            ii = ii + 1
+        }
+    }
+    let _ = BUS_TIER0_LOOPBACK
+    let _ = BUS_TIER1_SIGNED_CABLE
+    let _ = BUS_TIER2_SONE_VAD
+    return OnboardHit {}
+}
+
+/// SafeTriangle-guarded Per-App output dropdown submenu.
+pub fn paint_routing_dropdown_menu(
+    mut p: Painter,
+    t: SoneTheme,
+    anchor: SurfaceRect,
+    engine: SoneEngine,
+    selected_id: String,
+    hovered_idx: i64,
+    dpi: f32,
+) -> SurfaceRect {
+    let mut row_count: i64 = 0
+    let mut k: i64 = 0
+    while k < engine.endpoints.len() {
+        if engine.endpoints[k].flow == FLOW_RENDER { row_count = row_count + 1 }
+        k = k + 1
+    }
+    let mw: f32 = max_f32(236.0, anchor.w)
+    let mh: f32 = 12.0 + builtin.lossy_to[f32](row_count) * 36.0
+    let menu_r = bounds(anchor.x, anchor.y + anchor.h + 6.0, mw, mh)
+    paint_floating_glass_panel(mut p, t.base, menu_r, FloatingGlassStyle {
+        radius: 12.0, blur_sigma: 16.0, use_backdrop_blur: true, elevation: 0.9,
+    }, dpi)
+
+    let inner_r = concentric_radius(12.0, 5.0)
+    let mut my = menu_r.y + 6.0
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() {
+        let ep = engine.endpoints[i]
+        if ep.flow == FLOW_RENDER {
+            let rr = bounds(menu_r.x + 5.0, my, mw - 10.0, 36.0)
+            let is_sel = ep.id == selected_id
+            if is_sel || hovered_idx == i {
+                p.draw_rrect(RRect.uniform(rr, inner_r), Paint.fill(if is_sel { lum_active_bg(t.base) } else { t.hover_fill }))
+            }
+            paint_label(mut p, rr.x + 12.0, rr.y + 18.0, ep.name, 12.0, t.primary_text, is_sel)
+            if is_sel {
+                p.draw_circle(rr.x + rr.w - 12.0, rr.y + 18.0, 3.0, Paint.fill(t.accent_live))
+            }
+            my = my + 36.0
+        }
+        i = i + 1
+    }
+    return menu_r
+}
+
+/// State-aware ToolbarTooltipGroup floating callout (edge-clamped >= 8px).
+pub fn paint_toolbar_tooltip(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    group: ToolbarTooltipGroup,
+    dpi: f32,
+) -> void {
+    if !group.is_visible() { return }
+    let idx = group.active_idx
+    let title = match idx {
+        0 => "Switch theme",
+        1 => "Pulse calibration",
+        2 => "Tray quick-switch",
+        3 => "Setup guide",
+        _ => "Phone remote",
+    }
+    let meta = match idx {
+        0 => if t.is_dark { "Dark studio" } else { "Light studio" },
+        1 => "15ms sync click",
+        2 => "360x520 glass popover",
+        3 => "Tier 0/1/2 onboarding",
+        _ => "LAN port :8095",
+    }
+    let tip_w = max_f32(label_width(title, 11.5, true), label_width(meta, 10.5, false)) + 20.0
+    let tip_x = tooltip_clamped_x(lay, idx, tip_w)
+    let tip_r = bounds(tip_x, lay.toolbar_y + 42.0, tip_w, 40.0)
+    paint_floating_glass_panel(mut p, t.base, tip_r, FloatingGlassStyle {
+        radius: 9.0, blur_sigma: 12.0, use_backdrop_blur: true, elevation: 0.7,
+    }, dpi)
+    paint_label(mut p, tip_r.x + 10.0, tip_r.y + 13.0, title, 11.5, t.primary_text, true)
+    paint_label(mut p, tip_r.x + 10.0, tip_r.y + 28.0, meta, 10.5, t.meta_text, false)
+}
+
+/// Quiet sidebar-anchored bottom toast (zero canvas occlusion).
+pub fn paint_sidebar_toast(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    motion: SoneMotion,
+    dpi: f32,
+) -> void {
+    if byte_len(motion.toast_text) == 0 { return }
+    let r = lay.toast_rect
+    let dot_col = if motion.toast_kind == TOAST_SUCCESS {
+        t.accent_live
+    } else if motion.toast_kind == TOAST_WARNING {
+        t.accent_warn
+    } else if motion.toast_kind == TOAST_DANGER {
+        t.accent_mute
+    } else {
+        t.accent_bt
+    }
+    p.draw_rrect(RRect.uniform(r, 10.0), Paint.fill(if t.is_dark { 0xffffff0e } else { 0x09090b0b }))
+    p.draw_circle(r.x + 14.0, r.y + r.h * 0.5, 3.0, Paint.fill(dot_col))
+    let depth = p.push_clip_rect(bounds(r.x + 24.0, r.y, r.w - 32.0, r.h))
+    paint_label(mut p, r.x + 24.0, r.y + r.h * 0.5, motion.toast_text, 11.5, t.primary_text, false)
+    p.pop_clip_rect(depth)
+    let _ = dpi
+}

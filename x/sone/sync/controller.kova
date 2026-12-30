@@ -1,0 +1,352 @@
+//! Sone L2 Dual-Bluetooth Sync Controller, Pulse Calibration & ASRC Telemetry.
+//!
+//! Strictly L2: imports only `std.*`, `x.sone.model.types`, and `x.sone.pal.audio_ffi`.
+package x.sone.sync.controller
+
+import std.collections.{Vec}
+import std.fmt.{Buf, fmt_i64, fmt_u64}
+import x.sone.model.types.{MicBusConfig, SyncOutputTarget}
+import x.sone.pal.audio_ffi.{
+    pal_calib_pulse_start, pal_calib_pulse_stop, pal_sync_start,
+    pal_sync_stop, pal_sync_update_slot,
+}
+
+pub const MIN_DELAY_MS: f32 = 0.0
+pub const MAX_DELAY_MS: f32 = 400.0
+pub const MIN_GAIN_SCALAR: f32 = 0.0
+pub const MAX_GAIN_SCALAR: f32 = 1.5
+pub const MIN_CALIB_BPM: u32 = 40
+pub const MAX_CALIB_BPM: u32 = 200
+pub const MAX_SYNC_SLOTS: i64 = 4
+pub const MAX_ABS_ASRC_PPM: i64 = 5000 // ±0.5% ceiling
+
+pub fn clamp_delay_ms(ms: f32) -> f32 {
+    if ms < MIN_DELAY_MS { return MIN_DELAY_MS }
+    if ms > MAX_DELAY_MS { return MAX_DELAY_MS }
+    return ms
+}
+
+pub fn clamp_gain_scalar(gain: f32) -> f32 {
+    if gain < MIN_GAIN_SCALAR { return MIN_GAIN_SCALAR }
+    if gain > MAX_GAIN_SCALAR { return MAX_GAIN_SCALAR }
+    return gain
+}
+
+pub fn clamp_calib_bpm(bpm: u32) -> u32 {
+    if bpm < MIN_CALIB_BPM { return MIN_CALIB_BPM }
+    if bpm > MAX_CALIB_BPM { return MAX_CALIB_BPM }
+    return bpm
+}
+
+pub fn clamp_mic_cfg(cfg: MicBusConfig) -> MicBusConfig {
+    let mut out = cfg
+    if out.gain_db < -24.0 { out.gain_db = -24.0 }
+    if out.gain_db > 24.0 { out.gain_db = 24.0 }
+    if out.secondary_mix_gain < 0.0 { out.secondary_mix_gain = 0.0 }
+    if out.secondary_mix_gain > 1.5 { out.secondary_mix_gain = 1.5 }
+    if out.gate_threshold_db < -80.0 { out.gate_threshold_db = -80.0 }
+    if out.gate_threshold_db > 0.0 { out.gate_threshold_db = 0.0 }
+    if out.gate_attack_ms < 1 { out.gate_attack_ms = 1 }
+    if out.gate_attack_ms > 100 { out.gate_attack_ms = 100 }
+    if out.gate_release_ms < 10 { out.gate_release_ms = 10 }
+    if out.gate_release_ms > 500 { out.gate_release_ms = 500 }
+    if out.sidetone_gain < 0.0 { out.sidetone_gain = 0.0 }
+    if out.sidetone_gain > 1.0 { out.sidetone_gain = 1.0 }
+    return out
+}
+
+/// Interactive pulse/tap sync calibration state machine.
+/// Listeners tap in time when both clicks fuse; we compute the implied offset in ms.
+pub struct CalibState {
+    pub running: bool = false,
+    pub bpm: u32 = 90,
+    pub target_mask: u32 = 0x3,
+    pub pulse_gain: f32 = 0.45,
+    pub tap_a_ms: Vec[i64],
+    pub tap_b_ms: Vec[i64],
+    pub computed_offset_ms: f32 = 0.0,
+    pub sample_count: i64 = 0,
+}
+
+impl CalibState {
+    pub fn create() -> CalibState {
+        return CalibState {
+            running: false,
+            bpm: 90,
+            target_mask: 0x3,
+            pulse_gain: 0.45,
+            tap_a_ms: Vec[i64].new(),
+            tap_b_ms: Vec[i64].new(),
+            computed_offset_ms: 0.0,
+            sample_count: 0,
+        }
+    }
+
+    pub fn beat_period_ms(self) -> f32 {
+        let safe_bpm = clamp_calib_bpm(self.bpm)
+        return 60000.0 / builtin.lossy_to[f32](safe_bpm)
+    }
+
+    pub fn reset_taps(mut self) -> void {
+        self.tap_a_ms.clear()
+        self.tap_b_ms.clear()
+        self.computed_offset_ms = 0.0
+        self.sample_count = 0
+    }
+
+    /// Records a timestamp pair (listener A heard click at `ts_a_ms`, listener B at `ts_b_ms`).
+    /// Keeps up to 16 recent pairs and recomputes the clamped average delta in `[0, 400]ms`.
+    pub fn record_tap_pair(mut self, ts_a_ms: i64, ts_b_ms: i64) -> f32 {
+        if self.tap_a_ms.len() >= 16 {
+            let _ = self.tap_a_ms.remove(0)
+        }
+        if self.tap_b_ms.len() >= 16 {
+            let _ = self.tap_b_ms.remove(0)
+        }
+        self.tap_a_ms.push(ts_a_ms)
+        self.tap_b_ms.push(ts_b_ms)
+        let n = if self.tap_a_ms.len() < self.tap_b_ms.len() { self.tap_a_ms.len() } else { self.tap_b_ms.len() }
+        if n == 0 {
+            self.computed_offset_ms = 0.0
+            self.sample_count = 0
+            return 0.0
+        }
+        let mut sum: i64 = 0
+        let mut i: i64 = 0
+        while i < n {
+            let mut diff = self.tap_b_ms[i] - self.tap_a_ms[i]
+            if diff < 0 { diff = -diff }
+            sum = sum + diff
+            i += 1
+        }
+        let avg = builtin.lossy_to[f32](sum) / builtin.lossy_to[f32](n)
+        self.computed_offset_ms = clamp_delay_ms(avg)
+        self.sample_count = n
+        return self.computed_offset_ms
+    }
+
+    /// Applies relative delay compensation from a signed offset measurement (`delta_ms`):
+    /// positive means slot A lags slot B so slot B receives additional delay; negative delays slot A.
+    pub fn recommend_delays(current_a_ms: f32, current_b_ms: f32, signed_delta_ms: f32) -> (f32, f32) {
+        if signed_delta_ms >= 0.0 {
+            return (clamp_delay_ms(current_a_ms), clamp_delay_ms(current_b_ms + signed_delta_ms))
+        }
+        return (clamp_delay_ms(current_a_ms + (-signed_delta_ms)), clamp_delay_ms(current_b_ms))
+    }
+}
+
+/// Aggregate drift & ring-buffer health telemetry across active sync targets.
+pub struct SyncHealthSummary {
+    pub active_targets: i64 = 0,
+    pub max_abs_drift_ppm: f32 = 0.0,
+    pub max_abs_asrc_ppm: i64 = 0,
+    pub avg_buffer_fill_pct: f32 = 50.0,
+    pub total_underruns: u64 = 0,
+    pub total_overruns: u64 = 0,
+    pub max_callback_us_p99: u32 = 0,
+    pub healthy: bool = true,
+    pub status_text: String = "Idle",
+}
+
+pub fn summarize_sync_health(sync_running: bool, targets: []SyncOutputTarget) -> SyncHealthSummary {
+    let mut active: i64 = 0
+    let mut max_drift: f32 = 0.0
+    let mut max_asrc: i64 = 0
+    let mut fill_sum: f32 = 0.0
+    let mut underruns: u64 = 0
+    let mut overruns: u64 = 0
+    let mut max_cb: u32 = 0
+
+    let n = targets.len()
+    let mut i: i64 = 0
+    while i < n {
+        let t = targets[i]
+        if t.enabled && (t.active || sync_running) {
+            active += 1
+            let ad = if t.measured_drift_ppm < 0.0 { -t.measured_drift_ppm } else { t.measured_drift_ppm }
+            if ad > max_drift { max_drift = ad }
+            let aa = if t.asrc_ppm_offset < 0 { -t.asrc_ppm_offset } else { t.asrc_ppm_offset }
+            if aa > max_asrc { max_asrc = aa }
+            fill_sum = fill_sum + t.buffer_fill_pct
+            underruns = underruns + t.underruns
+            overruns = overruns + t.overruns
+            if t.callback_us_p99 > max_cb { max_cb = t.callback_us_p99 }
+        }
+        i += 1
+    }
+
+    if !sync_running || active == 0 {
+        return SyncHealthSummary {
+            active_targets: active,
+            max_abs_drift_ppm: 0.0,
+            max_abs_asrc_ppm: 0,
+            avg_buffer_fill_pct: 50.0,
+            total_underruns: underruns,
+            total_overruns: overruns,
+            max_callback_us_p99: max_cb,
+            healthy: true,
+            status_text: "Idle",
+        }
+    }
+
+    let avg_fill = fill_sum / builtin.lossy_to[f32](active)
+    let healthy = underruns == 0 && overruns == 0 && avg_fill >= 20.0 && avg_fill <= 80.0 && max_asrc <= MAX_ABS_ASRC_PPM
+    let mut b = Buf.with_capacity(64)
+    if healthy {
+        b.push_str("Locked · ")
+    } else {
+        b.push_str("Adjusting · ")
+    }
+    b.push_str(fmt_i64(active))
+    b.push_str(" active · ")
+    b.push_str(fmt_u64(underruns))
+    b.push_str(" underruns")
+    return SyncHealthSummary {
+        active_targets: active,
+        max_abs_drift_ppm: max_drift,
+        max_abs_asrc_ppm: max_asrc,
+        avg_buffer_fill_pct: avg_fill,
+        total_underruns: underruns,
+        total_overruns: overruns,
+        max_callback_us_p99: max_cb,
+        healthy: healthy,
+        status_text: b.finish(),
+    }
+}
+
+/// Computes target ring-buffer watermark percentage for a requested 0..400ms delay inside a 1365ms ring.
+pub fn delay_ms_to_watermark_pct(delay_ms: f32) -> f32 {
+    let clamped = clamp_delay_ms(delay_ms)
+    // Base jitter headroom (~180ms) + user offset inside 1365.3ms (65536 frames @ 48 kHz).
+    let fill_ms = 180.0 + clamped
+    let pct = (fill_ms / 1365.3) * 100.0
+    if pct < 10.0 { return 10.0 }
+    if pct > 90.0 { return 90.0 }
+    return pct
+}
+
+/// Proportionally scales all enabled sync target gains so the loudest target matches `master_gain`.
+/// Preserves relative headphone balance while keeping every gain clamped in `[0.0, 1.5]`.
+pub fn apply_master_volume_proportional(
+    mut targets: Vec[SyncOutputTarget],
+    master_gain: f32,
+) -> void {
+    let goal = clamp_gain_scalar(master_gain)
+    let n = targets.len()
+    let mut peak_gain: f32 = 0.0
+    let mut i: i64 = 0
+    while i < n {
+        if targets[i].enabled && targets[i].gain_scalar > peak_gain {
+            peak_gain = targets[i].gain_scalar
+        }
+        i += 1
+    }
+    if peak_gain <= 0.0001 {
+        let mut j: i64 = 0
+        while j < n {
+            if targets[j].enabled {
+                targets[j].gain_scalar = goal
+            }
+            j += 1
+        }
+        return
+    }
+    let scale = goal / peak_gain
+    let mut k: i64 = 0
+    while k < n {
+        if targets[k].enabled {
+            targets[k].gain_scalar = clamp_gain_scalar(targets[k].gain_scalar * scale)
+        }
+        k += 1
+    }
+}
+
+/// Updates a single sync target slot in-place and pushes atomically to PAL when live.
+@io
+pub fn apply_sync_target_update(
+    mut targets: Vec[SyncOutputTarget],
+    slot_idx: i64,
+    gain: f32,
+    muted: bool,
+    delay_ms: f32,
+    asrc_enabled: bool,
+    sync_running: bool,
+    demo_mode: bool,
+) -> Result[bool, String] {
+    if slot_idx < 0 || slot_idx >= targets.len() {
+        return Err("Invalid sync target slot index")
+    }
+    let cg = clamp_gain_scalar(gain)
+    let cd = clamp_delay_ms(delay_ms)
+    targets[slot_idx].gain_scalar = cg
+    targets[slot_idx].muted = muted
+    targets[slot_idx].delay_ms = cd
+    targets[slot_idx].asrc_enabled = asrc_enabled
+    targets[slot_idx].buffer_fill_pct = delay_ms_to_watermark_pct(cd)
+
+    if !demo_mode && sync_running {
+        let rc = pal_sync_update_slot(slot_idx, targets[slot_idx])
+        if rc != 0 {
+            return Err("Audio sync engine rejected target slot update")
+        }
+    }
+    return Ok(true)
+}
+
+/// Starts the dual-BT sync engine across enabled target slots.
+@io
+pub fn start_sync_engine(
+    tier: i32,
+    source_id: String,
+    targets: []SyncOutputTarget,
+    demo_mode: bool,
+) -> Result[bool, String] {
+    let mut enabled_count: i64 = 0
+    let mut i: i64 = 0
+    while i < targets.len() {
+        if targets[i].enabled { enabled_count += 1 }
+        i += 1
+    }
+    if enabled_count == 0 {
+        return Err("Enable at least one output target before starting Dual-BT Sync")
+    }
+    if !demo_mode {
+        let rc = pal_sync_start(tier, source_id, targets)
+        if rc != 0 {
+            return Err("Failed to start audio sync engine")
+        }
+    }
+    return Ok(true)
+}
+
+/// Stops the dual-BT sync engine.
+@io
+pub fn stop_sync_engine(demo_mode: bool) -> void {
+    if !demo_mode {
+        pal_sync_stop()
+    }
+}
+
+/// Starts or stops the interactive calibration pulse generator.
+@io
+pub fn set_calib_pulse(
+    start: bool,
+    bpm: u32,
+    pulse_gain: f32,
+    target_mask: u32,
+    demo_mode: bool,
+) -> Result[u32, String] {
+    let safe_bpm = clamp_calib_bpm(bpm)
+    let safe_gain: f32 = if pulse_gain < 0.05 { 0.05 } else if pulse_gain > 0.9 { 0.9 } else { pulse_gain }
+    if !demo_mode {
+        if start {
+            let rc = pal_calib_pulse_start(safe_bpm, safe_gain, target_mask)
+            if rc != 0 {
+                return Err("Failed to start calibration pulse generator")
+            }
+        } else {
+            pal_calib_pulse_stop()
+        }
+    }
+    return Ok(safe_bpm)
+}

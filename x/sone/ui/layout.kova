@@ -1,0 +1,131 @@
+//! Sone L4 Optical 4px/8px Grid Layout & Shared Hit-Test Geometry.
+//!
+//! Strictly obeys C108: `SIDEBAR_WIDGET_COUNT == 3` (InlineWaveBar, 38-tick
+//! Sync Buffer Health Gauge, Inline High-Frequency Switches).
+package x.sone.ui.layout
+
+import x.ui.{SurfaceRect}
+import x.ui.math_util.{max_f32}
+import x.ui.shadcn.components.{bounds}
+import x.ui.shadcn.craft.{CRAFT_ROW_HEIGHT, OPTICAL_GRID_UNIT, clamp_tooltip_x, hit_flush_toolbar}
+
+pub const SIDEBAR_W: f32 = 248.0
+pub const TOPBAR_H: f32 = 56.0
+pub const SPINE_X: f32 = 20.0
+pub const NAV_ROW_H: f32 = CRAFT_ROW_HEIGHT
+pub const NAV_COUNT: i64 = 3
+pub const CONTENT_PAD_X: f32 = 28.0
+pub const CONTENT_GAP: f32 = 20.0
+pub const TOOLBAR_BTN_SIZE: f32 = 36.0
+pub const TOOLBAR_COUNT: i64 = 5
+
+/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar.
+pub const SIDEBAR_WIDGET_COUNT: i64 = 3
+
+pub const POPOVER_W: f32 = 360.0
+pub const POPOVER_H: f32 = 520.0
+pub const PALETTE_W: f32 = 620.0
+pub const PALETTE_H: f32 = 412.0
+pub const ONBOARD_W: f32 = 880.0
+pub const ONBOARD_H: f32 = 520.0
+
+pub struct SoneLayout {
+    pub w: f32 = 1440.0,
+    pub h: f32 = 900.0,
+    pub sidebar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub topbar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub content_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub toolbar_x: f32 = 0.0,
+    pub toolbar_y: f32 = 0.0,
+    pub wave_widget_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub tick_widget_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub hfp_switch_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub remote_switch_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub toast_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub search_trigger_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub palette_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub popover_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub onboard_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+}
+
+pub fn snap_grid(v: f32) -> f32 {
+    let steps = builtin.lossy_to[i64](v / OPTICAL_GRID_UNIT + 0.5)
+    return builtin.lossy_to[f32](steps) * OPTICAL_GRID_UNIT
+}
+
+pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
+    let w = max_f32(640.0, w_raw)
+    let h = max_f32(480.0, h_raw)
+    let tb_w = TOOLBAR_BTN_SIZE * builtin.lossy_to[f32](TOOLBAR_COUNT)
+    let tb_x = snap_grid(w - CONTENT_PAD_X - tb_w)
+    let tb_y = snap_grid((TOPBAR_H - TOOLBAR_BTN_SIZE) * 0.5)
+    let sr_w: f32 = 220.0
+    let sr_x = snap_grid(tb_x - 16.0 - sr_w)
+    let sr_y = snap_grid((TOPBAR_H - 32.0) * 0.5)
+
+    // Sidebar micro-widgets (strictly 3 — C108)
+    let inner_w = SIDEBAR_W - 24.0
+    let switches_y = h - 132.0
+    let hfp_r = bounds(12.0, switches_y, inner_w, 34.0)
+    let rem_r = bounds(12.0, switches_y + 38.0, inner_w, 34.0)
+    let tick_r = bounds(12.0, switches_y - 68.0, inner_w, 48.0)
+    let wave_r = bounds(12.0, switches_y - 136.0, inner_w, 54.0)
+    let toast_r = bounds(12.0, h - 48.0, inner_w, 34.0)
+
+    let pal_x = snap_grid((w - PALETTE_W) * 0.5)
+    let pal_y = snap_grid(max_f32(64.0, h * 0.19))
+    let pop_x = snap_grid(w - POPOVER_W - 28.0)
+    let pop_y = snap_grid(TOPBAR_H + 16.0)
+    let onb_x = snap_grid((w - ONBOARD_W) * 0.5)
+    let onb_y = snap_grid((h - ONBOARD_H) * 0.5)
+
+    return SoneLayout {
+        w: w,
+        h: h,
+        sidebar_rect: bounds(0.0, 0.0, SIDEBAR_W, h),
+        topbar_rect: bounds(SIDEBAR_W, 0.0, w - SIDEBAR_W, TOPBAR_H),
+        content_rect: bounds(SIDEBAR_W + CONTENT_PAD_X, TOPBAR_H + 16.0, max_f32(320.0, w - SIDEBAR_W - CONTENT_PAD_X * 2.0), max_f32(280.0, h - TOPBAR_H - 36.0)),
+        toolbar_x: tb_x,
+        toolbar_y: tb_y,
+        wave_widget_rect: wave_r,
+        tick_widget_rect: tick_r,
+        hfp_switch_rect: hfp_r,
+        remote_switch_rect: rem_r,
+        toast_rect: toast_r,
+        search_trigger_rect: bounds(sr_x, sr_y, sr_w, 32.0),
+        palette_rect: bounds(pal_x, pal_y, PALETTE_W, PALETTE_H),
+        popover_rect: bounds(pop_x, pop_y, POPOVER_W, POPOVER_H),
+        onboard_rect: bounds(onb_x, onb_y, ONBOARD_W, ONBOARD_H),
+    }
+}
+
+/// Primary sidebar nav row rect (0 = Studio, 1 = Dual-BT sync, 2 = Mic bus & apps).
+pub fn nav_item_rect(idx: i64) -> SurfaceRect {
+    return bounds(12.0, 76.0 + builtin.lossy_to[f32](idx) * (NAV_ROW_H + 4.0), SIDEBAR_W - 24.0, NAV_ROW_H)
+}
+
+/// Profile pill row inside Studio view header strip.
+pub fn profile_pill_rect(lay: SoneLayout, idx: i64, x_off: f32, w: f32) -> SurfaceRect {
+    let _ = idx
+    return bounds(lay.content_rect.x + x_off, lay.content_rect.y, w, 30.0)
+}
+
+/// 0px dead-gap flush toolbar button rect (`36x36`).
+pub fn toolbar_btn_rect(lay: SoneLayout, idx: i64) -> SurfaceRect {
+    return bounds(lay.toolbar_x + builtin.lossy_to[f32](idx) * TOOLBAR_BTN_SIZE, lay.toolbar_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE)
+}
+
+/// Exact 0px-gap flush toolbar hit-test (reuses kova-ui craft primitive).
+pub fn hit_toolbar_btn(lay: SoneLayout, mx: f32, my: f32) -> i64 {
+    return hit_flush_toolbar(mx, my, lay.toolbar_x, lay.toolbar_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE, TOOLBAR_COUNT)
+}
+
+/// Edge-clamped tooltip X position (>= 8px viewport safe inset).
+pub fn tooltip_clamped_x(lay: SoneLayout, btn_idx: i64, tip_w: f32) -> f32 {
+    let br = toolbar_btn_rect(lay, btn_idx)
+    return clamp_tooltip_x(br.x + br.w * 0.5, tip_w, lay.w, 8.0)
+}
+
+pub fn rect_contains(r: SurfaceRect, mx: f32, my: f32) -> bool {
+    return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h
+}

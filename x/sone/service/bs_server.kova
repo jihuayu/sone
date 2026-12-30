@@ -1,0 +1,651 @@
+//! Sone L3 Isomorphic B/S Phone Remote Control Gateway (`sone serve --port 8095`).
+//!
+//! Serves an embedded responsive mobile-first web UI (pure inline HTML/CSS/JS,
+//! zero external CDN, strict Sone branding) so two listeners on dual Bluetooth
+//! headphones can scan/open the LAN URL and independently tune their own
+//! headphone volume & 0-400ms latency sync offset.
+//!
+//! Uses `x.app.service.*` (`SessionManager` 6-digit pairing + RBAC + instant revocation,
+//! `TopicJournal` SSE live delta stream). Strictly L3: ZERO `x.ui.*` imports.
+package x.sone.service.bs_server
+
+import std.bytes.bytesize.{ByteSize}
+import std.collections.{Vec}
+import std.fmt.{Buf, fmt_i64, fmt_u64}
+import std.http.{HttpResponse}
+import std.net.{TcpListener, TcpStream}
+import std.text.{
+    byte_at, byte_len, byte_slice, find_byte_offset, parse_i64,
+    starts_with, to_lower, trim_ascii,
+}
+import x.app.service.http_adapter.{
+    HttpAuthPolicy, encode_business_error_envelope, encode_ok_envelope,
+    encode_protocol_error_response, extract_call_context,
+}
+import x.app.service.runtime.{
+    CallContext, InvocationTrace, ServiceError,
+}
+import x.app.service.session.{
+    RbacRole, rbac_role_name,
+}
+import x.app.service.stream.{
+    StreamCursor, TopicJournal,
+}
+import x.pal.sys.{kova_pal_monotonic_ns}
+import x.sone.model.engine.{SoneClientSession, SoneEngine}
+import x.sone.service.contract.{
+    SONE_SERVICE_ID, SONE_SERVICE_MAJOR,
+    encode_action_ack_json, encode_snapshot_json, json_extract_i64,
+    json_extract_string, parse_app_route_req, parse_apply_profile_req,
+    parse_calib_pulse_req, parse_mic_dsp_req, parse_rbac_role,
+    parse_set_default_req, parse_set_volume_req, parse_sync_target_req,
+    push_json_escaped, sone_direct_app_route, sone_direct_apply_profile,
+    sone_direct_calib_pulse, sone_direct_mic_dsp, sone_direct_set_default,
+    sone_direct_set_volume, sone_direct_snapshot, sone_direct_subscribe,
+    sone_direct_sync_target,
+}
+
+pub struct SoneServeConfig {
+    pub port: u16 = 8095,
+    pub bind_host: String = "0.0.0.0",
+    pub bearer_token: String = "",
+    pub require_pairing: bool = false,
+    pub max_requests: i64 = 0,
+    pub demo_mode: bool = false,
+}
+
+fn current_ms() -> i64 {
+    return builtin.lossy_to[i64](unsafe { kova_pal_monotonic_ns() } / 1000000)
+}
+
+/// Embedded mobile-first Sone Phone Remote HTML/CSS/JS shell (zero external CDN).
+pub fn build_remote_shell_html(port: u16) -> String {
+    let mut b = Buf.with_capacity(4096)
+    b.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+    b.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1\">")
+    b.push_str("<title>Sone Remote</title><style>")
+    b.push_str(":root{--bg:#0b0c10;--card:#15171e;--line:#262a36;--fg:#f2f4f8;--muted:#8e96a8;--ok:#10b981;--sky:#38bdf8;--warn:#f59e0b;--rose:#f43f5e}")
+    b.push_str("*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;padding:16px;max-width:520px;margin-inline:auto}")
+    b.push_str("header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}")
+    b.push_str(".brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:18px;letter-spacing:-0.02em}")
+    b.push_str(".dot{width:8px;height:8px;border-radius:99px;background:var(--ok)}")
+    b.push_str(".pill{font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);padding:4px 10px;border-radius:99px}")
+    b.push_str(".card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}")
+    b.push_str(".tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}")
+    b.push_str(".tab{border:1px solid var(--line);background:#0f1116;color:var(--muted);padding:10px;border-radius:10px;font-weight:600;cursor:pointer}")
+    b.push_str(".tab.active{background:#1c2330;color:var(--fg);border-color:var(--sky)}")
+    b.push_str(".row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0}")
+    b.push_str("input[type=range]{width:100%;accent-color:var(--sky);height:28px}")
+    b.push_str(".nudges{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}")
+    b.push_str("button{border:1px solid var(--line);background:#1b1f29;color:var(--fg);border-radius:10px;padding:9px 10px;font-weight:600;font-size:13px;cursor:pointer}")
+    b.push_str("button.primary{background:var(--ok);color:#04150f;border-color:transparent}")
+    b.push_str("button.muted{background:#3a1720;color:#fecdd3;border-color:#7f1d35}")
+    b.push_str("input.code{width:100%;background:#0d0f14;color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:16px;letter-spacing:0.2em;text-align:center}")
+    b.push_str(".metric{font-variant-numeric:tabular-nums;color:var(--sky);font-weight:650}")
+    b.push_str(".small{font-size:12px;color:var(--muted)}")
+    b.push_str("</style></head><body>")
+    b.push_str("<header><div class=\"brand\"><span class=\"dot\"></span><span>Sone</span></div><span class=\"pill\">Remote :")
+    b.push_str(fmt_u64(builtin.to[u64](port)))
+    b.push_str("</span></header>")
+    b.push_str("<section class=\"card\" id=\"pairBox\"><div class=\"row\"><strong>Pair Device</strong><span class=\"small\" id=\"authState\">Not paired</span></div>")
+    b.push_str("<div class=\"row\"><input class=\"code\" id=\"tok\" placeholder=\"Bearer token or 6-digit PIN\" inputmode=\"text\"></div>")
+    b.push_str("<div class=\"row\"><button style=\"flex:1\" onclick=\"refreshState()\">Connect &amp; Sync</button>")
+    b.push_str("<button class=\"primary\" style=\"flex:1\" onclick=\"togglePulse()\">Pulse Calibrate</button></div></section>")
+    b.push_str("<div class=\"tabs\"><button class=\"tab active\" id=\"tab0\" onclick=\"pickSlot(0)\">Listener A</button>")
+    b.push_str("<button class=\"tab\" id=\"tab1\" onclick=\"pickSlot(1)\">Listener B</button></div>")
+    b.push_str("<section class=\"card\"><div class=\"row\"><strong id=\"slotName\">Sony WH-1000XM5</strong><span class=\"small\" id=\"slotDrift\">Drift -- ppm</span></div>")
+    b.push_str("<div class=\"row\"><span>Volume</span><span class=\"metric\" id=\"volLbl\">88%</span></div>")
+    b.push_str("<input type=\"range\" id=\"vol\" min=\"0\" max=\"150\" value=\"88\" oninput=\"onVol(this.value)\">")
+    b.push_str("<div class=\"row\" style=\"margin-top:12px\"><span>Sync Offset</span><span class=\"metric\" id=\"msLbl\">38.0 ms</span></div>")
+    b.push_str("<input type=\"range\" id=\"ms\" min=\"0\" max=\"400\" step=\"1\" value=\"38\" oninput=\"onMs(this.value)\">")
+    b.push_str("<div class=\"nudges\"><button onclick=\"nudge(-10)\">-10ms</button><button onclick=\"nudge(-1)\">-1ms</button>")
+    b.push_str("<button onclick=\"nudge(1)\">+1ms</button><button onclick=\"nudge(10)\">+10ms</button></div>")
+    b.push_str("<div class=\"row\" style=\"margin-top:12px\"><button id=\"muteBtn\" style=\"flex:1\" onclick=\"toggleMute()\">Mute Headphone</button>")
+    b.push_str("<button style=\"flex:1\" onclick=\"toggleMicMute()\">Global Mic Mute</button></div></section>")
+    b.push_str("<div class=\"small\" id=\"status\">Ready. Connect to tune your headphone live.</div>")
+    b.push_str("<script>let slot=0,state={sync_targets:[{label:'Listener A',gain_scalar:0.88,delay_ms:38,muted:false,asrc_enabled:true},{label:'Listener B',gain_scalar:0.82,delay_ms:12,muted:false,asrc_enabled:true}]};")
+    b.push_str("function hdr(){const h={'Content-Type':'application/json','X-Kova-Service-Major':'1'};const v=tok.value.trim();if(v)h.Authorization='Bearer '+v;return h;}")
+    b.push_str("async function api(op,b){const r=await fetch('/api/v1/service/'+op,{method:'POST',headers:hdr(),body:JSON.stringify(b)});return await r.json();}")
+    b.push_str("function render(){const t=state.sync_targets[slot]||state.sync_targets[0];slotName.textContent=t.label||('Listener '+(slot+1));")
+    b.push_str("const vp=Math.round((t.gain_scalar||0)*100);vol.value=vp;volLbl.textContent=vp+'%';")
+    b.push_str("ms.value=Math.round(t.delay_ms||0);msLbl.textContent=Number(t.delay_ms||0).toFixed(1)+' ms';")
+    b.push_str("slotDrift.textContent='Drift '+Number(t.measured_drift_ppm||0).toFixed(1)+' ppm';")
+    b.push_str("muteBtn.textContent=t.muted?'Unmute Headphone':'Mute Headphone';muteBtn.className=t.muted?'muted':'';")
+    b.push_str("tab0.className=slot===0?'tab active':'tab';tab1.className=slot===1?'tab active':'tab';}")
+    b.push_str("function pickSlot(i){slot=i;render();}")
+    b.push_str("async function refreshState(){const j=await api('snapshot',{});if(j.ok&&j.data){state=j.data;authState.textContent='Connected';status.textContent=j.data.status_banner||'Synced';render();}else{status.textContent=j.message||'Auth required';}}")
+    b.push_str("async function pushTarget(){const t=state.sync_targets[slot];const j=await api('sync_target',{slot_idx:slot,gain:t.gain_scalar,muted:t.muted,delay_ms:t.delay_ms,asrc_enabled:true});status.textContent=j.ok?'Updated':(j.message||'Error');}")
+    b.push_str("function onVol(v){state.sync_targets[slot].gain_scalar=Number(v)/100;render();pushTarget();}")
+    b.push_str("function onMs(v){state.sync_targets[slot].delay_ms=Number(v);render();pushTarget();}")
+    b.push_str("function nudge(d){const t=state.sync_targets[slot];t.delay_ms=Math.max(0,Math.min(400,Number(t.delay_ms||0)+d));render();pushTarget();}")
+    b.push_str("function toggleMute(){const t=state.sync_targets[slot];t.muted=!t.muted;render();pushTarget();}")
+    b.push_str("async function togglePulse(){const j=await api('calib_pulse',{bpm:90});status.textContent=j.ok?(j.data.message||'Pulse toggled'):(j.message||'Error');}")
+    b.push_str("async function toggleMicMute(){const j=await api('mic_dsp',{soft_muted:!state.global_mic_muted});if(j.ok){state.global_mic_muted=!state.global_mic_muted;status.textContent=j.data.message||'Mic updated';}}")
+    b.push_str("render();</script></body></html>")
+    return b.finish()
+}
+
+fn parse_content_length(headers: String) -> i64 {
+    let low = to_lower(headers)
+    let idx = find_byte_offset(low, "content-length:", 0) ?? -1
+    if idx < 0 { return 0 }
+    let mut p = idx + 15
+    let n = byte_len(low)
+    while p < n && (byte_at(low, p) == 32 || byte_at(low, p) == 9) { p += 1 }
+    let start = p
+    while p < n && byte_at(low, p) >= 48 && byte_at(low, p) <= 57 { p += 1 }
+    return parse_i64(byte_slice(low, start, p)) ?? 0
+}
+
+fn get_header_ci(headers: String, name: String) -> String {
+    let low = to_lower(headers)
+    let needle = to_lower(name) + ":"
+    let idx = find_byte_offset(low, needle, 0) ?? -1
+    if idx < 0 { return "" }
+    let mut p = idx + byte_len(needle)
+    let n = byte_len(headers)
+    while p < n && (byte_at(headers, p) == 32 || byte_at(headers, p) == 9) { p += 1 }
+    let eol = find_byte_offset(headers, "\r\n", p) ?? n
+    return trim_ascii(byte_slice(headers, p, eol))
+}
+
+fn parse_req_line(req_line: String) -> (String, String, String) {
+    let s1 = find_byte_offset(req_line, " ", 0) ?? -1
+    if s1 < 0 { return ("", "", "") }
+    let method = byte_slice(req_line, 0, s1)
+    let s2 = find_byte_offset(req_line, " ", s1 + 1) ?? byte_len(req_line)
+    let raw_path = byte_slice(req_line, s1 + 1, s2)
+    let q = find_byte_offset(raw_path, "?", 0) ?? -1
+    if q < 0 {
+        return (method, raw_path, "")
+    }
+    return (method, byte_slice(raw_path, 0, q), byte_slice(raw_path, q + 1, byte_len(raw_path)))
+}
+
+fn query_param_u64(query: String, key: String, fallback: u64) -> u64 {
+    let needle = key + "="
+    let idx = find_byte_offset(query, needle, 0) ?? -1
+    if idx < 0 { return fallback }
+    let start = idx + byte_len(needle)
+    let n = byte_len(query)
+    let mut end = start
+    while end < n && byte_at(query, end) != 38 { end += 1 }
+    let parsed = parse_i64(byte_slice(query, start, end)) ?? -1
+    if parsed < 0 { return fallback }
+    return builtin.lossy_to[u64](parsed)
+}
+
+fn extract_bearer_token(headers: String) -> String {
+    let auth = get_header_ci(headers, "Authorization")
+    if byte_len(auth) > 7 && to_lower(byte_slice(auth, 0, 7)) == "bearer " {
+        return trim_ascii(byte_slice(auth, 7, byte_len(auth)))
+    }
+    return ""
+}
+
+@io
+fn read_http_req(conn: TcpStream) -> (String, String, String) {
+    let mut acc = ""
+    let mut header_end: i64 = -1
+    let mut rounds: i64 = 0
+    while rounds < 64 {
+        rounds += 1
+        let chunk = conn.recv_bytes(ByteSize.b(16384)) catch { break }
+        if chunk.is_empty() { break }
+        let s = chunk.to_str() catch { "" }
+        let mut b = Buf.with_capacity(builtin.lossy_to[usize](byte_len(acc) + byte_len(s)))
+        b.push_str(acc)
+        b.push_str(s)
+        acc = b.finish()
+        header_end = find_byte_offset(acc, "\r\n\r\n", 0) ?? -1
+        if header_end >= 0 {
+            let hdr = byte_slice(acc, 0, header_end)
+            let cl = parse_content_length(hdr)
+            let have_body = byte_len(acc) - (header_end + 4)
+            if have_body >= cl { break }
+        }
+    }
+    if header_end < 0 { return ("", "", "") }
+    let hdr = byte_slice(acc, 0, header_end)
+    let cl = parse_content_length(hdr)
+    let raw_body = byte_slice(acc, header_end + 4, byte_len(acc))
+    let body = if cl > 0 && byte_len(raw_body) > cl { byte_slice(raw_body, 0, cl) } else { raw_body }
+    let eol = find_byte_offset(hdr, "\r\n", 0) ?? byte_len(hdr)
+    let req_line = byte_slice(hdr, 0, eol)
+    return (req_line, hdr, body)
+}
+
+@io
+fn send_raw_http(conn: TcpStream, status: String, content_type: String, body: String) -> void {
+    let mut b = Buf.with_capacity(builtin.lossy_to[usize](byte_len(body) + 384))
+    b.push_str("HTTP/1.1 ")
+    b.push_str(status)
+    b.push_str("\r\nContent-Type: ")
+    b.push_str(content_type)
+    b.push_str("\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+    b.push_str("Access-Control-Allow-Headers: Content-Type, Authorization, Last-Event-ID, X-Kova-Service-Major\r\n")
+    b.push_str("Cache-Control: no-cache\r\nConnection: close\r\nContent-Length: ")
+    b.push_str(fmt_i64(byte_len(body)))
+    b.push_str("\r\n\r\n")
+    b.push_str(body)
+    let _ = conn.send(b.finish())
+}
+
+fn status_text_for(code: i64) -> String {
+    if code == 200 { return "200 OK" }
+    if code == 204 { return "204 No Content" }
+    if code == 400 { return "400 Bad Request" }
+    if code == 401 { return "401 Unauthorized" }
+    if code == 403 { return "403 Forbidden" }
+    if code == 404 { return "404 Not Found" }
+    if code == 409 { return "409 Conflict" }
+    if code == 410 { return "410 Gone" }
+    if code == 429 { return "429 Too Many Requests" }
+    return fmt_i64(code) + " Error"
+}
+
+@io
+fn send_http_response(conn: TcpStream, move resp: HttpResponse) -> void {
+    let body = resp.body_text() catch { "" }
+    send_raw_http(conn, status_text_for(resp.status), "application/json", body)
+}
+
+fn encode_token_pair_json(
+    session_id: String,
+    device_id: String,
+    access_token: String,
+    refresh_token: String,
+    access_expires_ms: i64,
+    refresh_expires_ms: i64,
+    rotation_gen: u64,
+    bound_slot: i64,
+) -> String {
+    let mut b = Buf.with_capacity(288)
+    b.push_str("{\"session_id\":\"")
+    push_json_escaped(mut b, session_id)
+    b.push_str("\",\"device_id\":\"")
+    push_json_escaped(mut b, device_id)
+    b.push_str("\",\"access_token\":\"")
+    push_json_escaped(mut b, access_token)
+    b.push_str("\",\"refresh_token\":\"")
+    push_json_escaped(mut b, refresh_token)
+    b.push_str("\",\"access_expires_ms\":")
+    b.push_str(fmt_i64(access_expires_ms))
+    b.push_str(",\"refresh_expires_ms\":")
+    b.push_str(fmt_i64(refresh_expires_ms))
+    b.push_str(",\"rotation_gen\":")
+    b.push_str(fmt_u64(rotation_gen))
+    b.push_str(",\"bound_target_slot\":")
+    b.push_str(fmt_i64(bound_slot))
+    b.push_str("}")
+    return b.finish()
+}
+
+fn resolve_slot_for_session(session_slots: []String, session_slot_ids: []i64, session_id: String) -> i64 {
+    let n = if session_slots.len() < session_slot_ids.len() { session_slots.len() } else { session_slot_ids.len() }
+    let mut i: i64 = 0
+    while i < n {
+        if session_slots[i] == session_id {
+            return session_slot_ids[i]
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn resolve_request_session(
+    engine: SoneEngine,
+    fallback_session: SoneClientSession,
+    headers: String,
+    cfg: SoneServeConfig,
+    session_slots: []String,
+    session_slot_ids: []i64,
+    now_ms: i64,
+) -> Result[SoneClientSession, HttpResponse] {
+    let bearer = extract_bearer_token(headers)
+    if byte_len(bearer) > 0 {
+        if byte_len(cfg.bearer_token) > 0 && bearer == cfg.bearer_token {
+            return Ok(fallback_session)
+        }
+        match engine.auth_sessions.authenticate_access(bearer, now_ms) {
+            Ok(svc) => {
+                let slot = resolve_slot_for_session(session_slots, session_slot_ids, svc.session_id)
+                return Ok(SoneClientSession.from_service_session(svc, slot))
+            },
+            Err(err) => {
+                return Err(encode_business_error_envelope(err, SONE_SERVICE_MAJOR))
+            },
+        }
+    }
+    if cfg.require_pairing || byte_len(cfg.bearer_token) > 0 {
+        return Err(encode_protocol_error_response(401, "Unauthorized", "missing bearer token", SONE_SERVICE_MAJOR))
+    }
+    return Ok(fallback_session)
+}
+
+@io
+fn dispatch_service_op(
+    mut engine: SoneEngine,
+    session: SoneClientSession,
+    op: String,
+    body: String,
+    ctx: CallContext,
+) -> HttpResponse {
+    let trace = InvocationTrace.create()
+    let resp = if op == "snapshot" {
+        match sone_direct_snapshot(engine, session, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_snapshot_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "set_default" {
+        let req = parse_set_default_req(body)
+        match sone_direct_set_default(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "set_volume" {
+        let req = parse_set_volume_req(body)
+        match sone_direct_set_volume(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "sync_target" {
+        let req = parse_sync_target_req(body)
+        match sone_direct_sync_target(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "calib_pulse" {
+        let req = parse_calib_pulse_req(body)
+        match sone_direct_calib_pulse(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "mic_dsp" {
+        let req = parse_mic_dsp_req(body)
+        match sone_direct_mic_dsp(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "app_route" {
+        let req = parse_app_route_req(body)
+        match sone_direct_app_route(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else if op == "apply_profile" {
+        let req = parse_apply_profile_req(body)
+        match sone_direct_apply_profile(mut engine, session, req, ctx, trace) {
+            .Ok(r) => encode_ok_envelope(encode_action_ack_json(r), SONE_SERVICE_MAJOR),
+            .BizErr(biz) => encode_business_error_envelope(biz, SONE_SERVICE_MAJOR),
+            .DeliveryErr(del) => encode_protocol_error_response(502, del.code, del.detail, SONE_SERVICE_MAJOR),
+        }
+    } else {
+        encode_business_error_envelope(ServiceError.not_found("unknown op: " + op), SONE_SERVICE_MAJOR)
+    }
+    trace.destroy()
+    return move resp
+}
+
+fn encode_sse_stream_body(
+    engine: SoneEngine,
+    session: SoneClientSession,
+    cursor: StreamCursor,
+) -> (String, String) {
+    let trace = InvocationTrace.create()
+    let ctx = CallContext.create(
+        session.principal,
+        "rev-" + fmt_u64(engine.auth_sessions.policy_rev),
+        "sse-stream",
+        "sse-" + fmt_u64(cursor.seq),
+        "",
+        30000,
+        100,
+        SONE_SERVICE_MAJOR,
+    )
+    let result = sone_direct_subscribe(engine, session, cursor, 64, ctx, trace)
+    trace.destroy()
+    match result {
+        .Ok(sync) => {
+            let mut b = Buf.with_capacity(512)
+            match sync.decision {
+                .Replay => {
+                    let n = sync.events.len()
+                    let mut i: i64 = 0
+                    while i < n {
+                        b.push_str(TopicJournal.encode_sse_event(sync.events[i]))
+                        i += 1
+                    }
+                    if n == 0 {
+                        b.push_str(": keepalive seq=")
+                        b.push_str(fmt_u64(sync.current_seq))
+                        b.push_str("\n\n")
+                    }
+                },
+                .Snapshot => {
+                    b.push_str("id: ")
+                    b.push_str(fmt_u64(sync.current_seq))
+                    b.push_str("\nevent: snapshot\ndata: {\"epoch\":")
+                    b.push_str(fmt_u64(sync.epoch))
+                    b.push_str(",\"seq\":")
+                    b.push_str(fmt_u64(sync.current_seq))
+                    b.push_str(",\"resync\":true,\"summary\":\"")
+                    push_json_escaped(mut b, sync.summary)
+                    b.push_str("\"}\n\n")
+                },
+                .Reject => {
+                    return ("400 Bad Request", "event: error\ndata: {\"code\":\"InvalidCursor\"}\n\n")
+                },
+            }
+            return ("200 OK", b.finish())
+        },
+        .BizErr(biz) => {
+            return (status_text_for(biz.http_status()), "event: error\ndata: {\"code\":\"" + biz.code + "\"}\n\n")
+        },
+        .DeliveryErr(_) => {
+            return ("502 Bad Gateway", "event: error\ndata: {\"code\":\"DeliveryError\"}\n\n")
+        },
+    }
+}
+
+/// Runs the Sone Phone Remote HTTP/SSE gateway on an already-bound `TcpListener`.
+@io
+pub fn run_sone_server_on_listener(
+    mut engine: SoneEngine,
+    mut listener: TcpListener,
+    cfg: SoneServeConfig,
+) -> Result[i64, String] {
+    let now0 = current_ms()
+    let default_session = match engine.create_local_session("local-gateway", "host-admin", RbacRole.Admin, now0) {
+        Ok(s) => s,
+        Err(e) => { return Err("failed to create default session: " + e.message) },
+    }
+    engine.remote_running = true
+    engine.remote_port = listener.port
+
+    // Flat parallel arrays mapping pairing_id / session_id -> bound listener slot (-1 = unrestricted).
+    let mut pair_ids: Vec[String] = Vec.new()
+    let mut pair_slots: Vec[i64] = Vec.new()
+    let mut sess_ids: Vec[String] = Vec.new()
+    let mut sess_slots: Vec[i64] = Vec.new()
+
+    let mut handled: i64 = 0
+    while cfg.max_requests <= 0 || handled < cfg.max_requests {
+        let mut conn = match listener.accept() {
+            Ok(c) => c,
+            Err(_) => { break },
+        }
+        let (req_line, hdr, body) = read_http_req(conn)
+        handled += 1
+        let now_ms = current_ms()
+        let (method, path, query) = parse_req_line(req_line)
+
+        if method == "OPTIONS" {
+            send_raw_http(conn, "204 No Content", "text/plain", "")
+        } else if method == "GET" && path == "/" {
+            send_raw_http(conn, "200 OK", "text/html; charset=utf-8", build_remote_shell_html(listener.port))
+        } else if method == "GET" && path == "/health" {
+            let mut b = Buf.with_capacity(192)
+            b.push_str("{\"status\":\"ok\",\"service\":\"")
+            b.push_str(SONE_SERVICE_ID)
+            b.push_str("\",\"protocol_major\":")
+            b.push_str(fmt_i64(SONE_SERVICE_MAJOR))
+            b.push_str(",\"active_sessions\":")
+            b.push_str(fmt_i64(engine.auth_sessions.active_session_count()))
+            b.push_str(",\"epoch\":")
+            b.push_str(fmt_u64(engine.epoch))
+            b.push_str(",\"seq\":")
+            b.push_str(fmt_u64(engine.journal.last_seq))
+            b.push_str("}")
+            send_raw_http(conn, "200 OK", "application/json", b.finish())
+        } else if method == "POST" && path == "/api/v1/auth/pair/begin" {
+            let dev_name = json_extract_string(body, "device_name")
+            let role_raw = json_extract_string(body, "role")
+            let slot_req = json_extract_i64(body, "slot_idx", -1)
+            let role = parse_rbac_role(role_raw)
+            let p = engine.begin_phone_pairing(if dev_name != "" { dev_name } else { "phone-remote" }, role, now_ms)
+            pair_ids.push(p.pairing_id)
+            pair_slots.push(slot_req)
+            let mut b = Buf.with_capacity(256)
+            b.push_str("{\"pairing_id\":\"")
+            push_json_escaped(mut b, p.pairing_id)
+            b.push_str("\",\"code_6digit\":\"")
+            push_json_escaped(mut b, p.code_6digit)
+            b.push_str("\",\"role\":\"")
+            b.push_str(rbac_role_name(p.requested_role))
+            b.push_str("\",\"slot_idx\":")
+            b.push_str(fmt_i64(slot_req))
+            b.push_str(",\"expires_at_ms\":")
+            b.push_str(fmt_i64(p.expires_at_ms))
+            b.push_str("}")
+            let ok_resp = encode_ok_envelope(b.finish(), SONE_SERVICE_MAJOR)
+            send_http_response(conn, move ok_resp)
+        } else if method == "POST" && path == "/api/v1/auth/pair/confirm" {
+            let pid = json_extract_string(body, "pairing_id")
+            let code = json_extract_string(body, "code_6digit")
+            let princ = json_extract_string(body, "principal")
+            let who = if princ != "" { princ } else { "phone-listener" }
+            match engine.auth_sessions.confirm_pairing(pid, code, who, now_ms) {
+                Ok(pair) => {
+                    let bound = resolve_slot_for_session(pair_ids.as_slice(), pair_slots.as_slice(), pid)
+                    sess_ids.push(pair.session_id)
+                    sess_slots.push(bound)
+                    let payload = encode_token_pair_json(
+                        pair.session_id,
+                        pair.device_id,
+                        pair.access_token,
+                        pair.refresh_token,
+                        pair.access_expires_ms,
+                        pair.refresh_expires_ms,
+                        pair.rotation_gen,
+                        bound,
+                    )
+                    let ok_resp = encode_ok_envelope(payload, SONE_SERVICE_MAJOR)
+                    send_http_response(conn, move ok_resp)
+                },
+                Err(err) => {
+                    let err_resp = encode_business_error_envelope(err, SONE_SERVICE_MAJOR)
+                    send_http_response(conn, move err_resp)
+                },
+            }
+        } else if method == "POST" && path == "/api/v1/auth/revoke" {
+            let dev_id = json_extract_string(body, "device_id")
+            if byte_len(dev_id) == 0 {
+                let err_resp = encode_business_error_envelope(ServiceError.invalid_argument("missing device_id"), SONE_SERVICE_MAJOR)
+                send_http_response(conn, move err_resp)
+            } else {
+                let revoked = engine.auth_sessions.revoke_device(dev_id)
+                let mut b = Buf.with_capacity(96)
+                b.push_str("{\"device_id\":\"")
+                push_json_escaped(mut b, dev_id)
+                b.push_str("\",\"revoked_count\":")
+                b.push_str(fmt_i64(revoked))
+                b.push_str(",\"policy_rev\":")
+                b.push_str(fmt_u64(engine.auth_sessions.policy_rev))
+                b.push_str("}")
+                let ok_resp = encode_ok_envelope(b.finish(), SONE_SERVICE_MAJOR)
+                send_http_response(conn, move ok_resp)
+            }
+        } else if method == "POST" && starts_with(path, "/api/v1/service/") {
+            let op = byte_slice(path, 16, byte_len(path))
+            match resolve_request_session(
+                engine,
+                default_session,
+                hdr,
+                cfg,
+                sess_ids.as_slice(),
+                sess_slots.as_slice(),
+                now_ms,
+            ) {
+                Err(move auth_err) => {
+                    send_http_response(conn, move auth_err)
+                },
+                Ok(req_session) => {
+                    let mut open_auth = HttpAuthPolicy.open()
+                    match extract_call_context(hdr, byte_len(body), SONE_SERVICE_MAJOR, mut open_auth, 262144) {
+                        Err(move proto_err) => {
+                            send_http_response(conn, move proto_err)
+                        },
+                        Ok(ctx) => {
+                            let resp = dispatch_service_op(mut engine, req_session, op, body, ctx)
+                            send_http_response(conn, move resp)
+                        },
+                    }
+                },
+            }
+        } else if method == "GET" && path == "/api/v1/stream" {
+            match resolve_request_session(
+                engine,
+                default_session,
+                hdr,
+                cfg,
+                sess_ids.as_slice(),
+                sess_slots.as_slice(),
+                now_ms,
+            ) {
+                Err(move auth_err) => {
+                    send_http_response(conn, move auth_err)
+                },
+                Ok(req_session) => {
+                    let hdr_last = get_header_ci(hdr, "Last-Event-ID")
+                    let mut last_seq = query_param_u64(query, "last_seq", 0)
+                    if byte_len(hdr_last) > 0 {
+                        let parsed = parse_i64(hdr_last) ?? -1
+                        if parsed >= 0 {
+                            last_seq = builtin.lossy_to[u64](parsed)
+                        }
+                    }
+                    let req_epoch = query_param_u64(query, "epoch", engine.epoch)
+                    let (st, sse_body) = encode_sse_stream_body(engine, req_session, StreamCursor.create(req_epoch, last_seq))
+                    send_raw_http(conn, st, "text/event-stream; charset=utf-8", sse_body)
+                },
+            }
+        } else {
+            send_raw_http(conn, "404 Not Found", "application/json", "{\"ok\":false,\"error\":\"not found\"}")
+        }
+        conn.close()
+    }
+    listener.close()
+    engine.remote_running = false
+    return Ok(handled)
+}
+
+/// Starts `sone serve` on `<cfg.bind_host>:<cfg.port>`.
+@io
+pub fn run_sone_server(cfg: SoneServeConfig) -> Result[i64, String] {
+    let engine = if cfg.demo_mode { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+    let listener = match TcpListener.bind(cfg.bind_host, cfg.port) {
+        Ok(l) => l,
+        Err(_) => {
+            return Err("Failed to bind Sone Remote on " + cfg.bind_host + ":" + fmt_i64(builtin.to[i64](cfg.port)))
+        },
+    }
+    return run_sone_server_on_listener(mut engine, mut listener, cfg)
+}

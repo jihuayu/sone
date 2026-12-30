@@ -1,0 +1,80 @@
+;
+; sone_vad.inf - Sone Virtual Audio Device (Tier 2 SysVAD WaveRT)
+;
+; Installs:
+;   - Sone Virtual Speaker (Render)
+;   - Sone Virtual Mic     (Capture)
+;
+; Hardware ID: ROOT\SONEVAD
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGUID   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = sone_vad.cat
+DriverVer   = 12/30/2026,1.0.0.0
+PnpLockdown = 1
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+sone_vad.sys = 1
+
+[DestinationDirs]
+DefaultDestDir = 13 ; Driver Store
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64.10.0...19041
+
+[Standard.NTamd64.10.0...19041]
+%DeviceName% = SoneVad_Install, ROOT\SONEVAD
+
+[SoneVad_Install.NT]
+Include = ks.inf,wdmaudio.inf
+Needs   = KS.Registration,WDMAUDIO.Registration
+CopyFiles = SoneVad_CopyFiles
+AddReg    = SoneVad_AddReg
+
+[SoneVad_CopyFiles]
+sone_vad.sys
+
+[SoneVad_AddReg]
+HKR,,Driver,,sone_vad.sys
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,NTMPDriver,,"sone_vad.sys"
+HKR,Drivers,SubClasses,,"wave,mixer,topology"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%SpeakerFriendlyName%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%DeviceName%
+HKR,Drivers\topology\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\topology\wdmaud.drv,Description,,%DeviceName%
+HKR,MediaInterfaces\%KSCATEGORY_AUDIO%,%SoneVadRef%,0,%DeviceName%
+HKR,MediaInterfaces\%KSCATEGORY_RENDER%,%SoneVadRef%,0,%SpeakerFriendlyName%
+HKR,MediaInterfaces\%KSCATEGORY_CAPTURE%,%SoneVadRef%,0,%MicFriendlyName%
+
+[SoneVad_Install.NT.Services]
+AddService = sone_vad, 0x00000002, SoneVad_Service_Inst
+
+[SoneVad_Service_Inst]
+DisplayName    = %ServiceName%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\sone_vad.sys
+
+[Strings]
+ProviderName        = "Sone Audio Project"
+ManufacturerName    = "Sone Audio Project"
+DiskName            = "Sone Virtual Audio Driver Installation Disk"
+DeviceName          = "Sone Virtual Audio Device"
+ServiceName         = "Sone Virtual Audio WaveRT Service"
+SpeakerFriendlyName = "Sone Virtual Speaker"
+MicFriendlyName     = "Sone Virtual Mic"
+SoneVadRef          = "SoneVadWave"
+KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE  = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"

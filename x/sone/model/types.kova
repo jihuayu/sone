@@ -1,0 +1,215 @@
+//! Sone L0 Flat Domain Types — Frozen Core Data Model.
+//!
+//! Kova 0.5.0 invariants:
+//!   - ZERO nested `Vec[Vec[T]]` or `Vec[StructWithVec]`
+//!   - ZERO `x.ui.*` or `x.infra.*` imports
+//!   - All types are flat, copyable/serializable value records shared across L0-L4.
+package x.sone.model.types
+
+pub const FLOW_RENDER: i32 = 0
+pub const FLOW_CAPTURE: i32 = 1
+pub const FLOW_ALL: i32 = 2
+
+pub const ROLE_CONSOLE: i32 = 1
+pub const ROLE_MULTIMEDIA: i32 = 2
+pub const ROLE_COMMUNICATIONS: i32 = 4
+pub const ROLE_DEFAULT_ALL: i32 = 3
+pub const ROLE_ALL: i32 = 7
+
+pub const TRANSPORT_OTHER: i32 = 0
+pub const TRANSPORT_USB: i32 = 1
+pub const TRANSPORT_BLUETOOTH_A2DP: i32 = 2
+pub const TRANSPORT_BLUETOOTH_HFP: i32 = 3
+pub const TRANSPORT_HDMI_DP: i32 = 4
+pub const TRANSPORT_ANALOG: i32 = 5
+pub const TRANSPORT_VIRTUAL_SYSVAD: i32 = 6
+pub const TRANSPORT_VIRTUAL_VBCABLE: i32 = 7
+pub const TRANSPORT_VIRTUAL_SONE: i32 = 8
+
+pub const BUS_TIER0_LOOPBACK: i32 = 0
+pub const BUS_TIER1_SIGNED_CABLE: i32 = 1
+pub const BUS_TIER2_SONE_VAD: i32 = 2
+
+pub const EV_NONE: i32 = 0
+pub const EV_DEVICE_ADDED: i32 = 1
+pub const EV_DEVICE_REMOVED: i32 = 2
+pub const EV_DEVICE_STATE: i32 = 3
+pub const EV_DEFAULT_CHANGED: i32 = 4
+pub const EV_PROPERTY_CHANGE: i32 = 5
+pub const EV_HOTKEY: i32 = 6
+pub const EV_TRAY_ACTION: i32 = 7
+pub const EV_HFP_GUARD_TRIP: i32 = 8
+
+pub const HK_CYCLE_MIC: i32 = 1
+pub const HK_GLOBAL_MUTE: i32 = 2
+pub const HK_CYCLE_SPEAKER: i32 = 3
+pub const HK_TOGGLE_SYNC: i32 = 4
+pub const HK_QUICK_POPOVER: i32 = 5
+
+pub const CHIME_MUTE_ON: i32 = 0
+pub const CHIME_MUTE_OFF: i32 = 1
+pub const CHIME_MIC_SWAP: i32 = 2
+pub const CHIME_PROFILE: i32 = 3
+
+pub const TRAY_NONE: i32 = 0
+pub const TRAY_LEFT_CLICK: i32 = 1
+pub const TRAY_RIGHT_CLICK: i32 = 2
+pub const TRAY_DOUBLE_CLICK: i32 = 3
+pub const TRAY_QUIT: i32 = 4
+
+pub struct AudioEndpoint {
+    pub id: String = "",
+    pub name: String = "",
+    pub adapter: String = "",
+    pub flow: i32 = FLOW_RENDER,
+    pub state: i32 = 1,
+    pub transport: i32 = TRANSPORT_OTHER,
+    pub is_default_console: bool = false,
+    pub is_default_multimedia: bool = false,
+    pub is_default_comms: bool = false,
+    pub is_bluetooth: bool = false,
+    pub is_hfp_profile: bool = false,
+    pub is_virtual_cable: bool = false,
+    pub volume_scalar: f32 = 1.0,
+    pub muted: bool = false,
+    pub sample_rate: u32 = 48000,
+    pub channels: u16 = 2,
+    pub peak_l: f32 = 0.0,
+    pub peak_r: f32 = 0.0,
+    pub peak_dbfs: f32 = -120.0,
+    pub is_favorite: bool = false,
+}
+
+pub struct AppAudioSession {
+    pub pid: u32 = 0,
+    pub process_name: String = "",
+    pub display_name: String = "",
+    pub render_endpoint_id: String = "",
+    pub capture_endpoint_id: String = "",
+    pub volume_scalar: f32 = 1.0,
+    pub muted: bool = false,
+    pub peak_level: f32 = 0.0,
+    pub is_active: bool = false,
+    pub is_system_sounds: bool = false,
+}
+
+pub struct BtHfpStatus {
+    pub guard_enabled: bool = true,
+    pub bt_a2dp_active: bool = false,
+    pub bt_hfp_detected: bool = false,
+    pub hfp_protected: bool = false,
+    pub bt_device_name: String = "",
+    pub preferred_mic_id: String = "",
+    pub interventions: u32 = 0,
+}
+
+pub struct VirtualBusStatus {
+    pub detected_tier: i32 = BUS_TIER0_LOOPBACK,
+    pub active_tier: i32 = BUS_TIER0_LOOPBACK,
+    pub driver_name: String = "WASAPI Loopback (Tier 0)",
+    pub virtual_speaker_id: String = "",
+    pub virtual_mic_id: String = "",
+    pub tier1_available: bool = false,
+    pub tier2_available: bool = false,
+    pub shm_connected: bool = false,
+    pub status_text: String = "Ready (Zero-Driver Loopback)",
+}
+
+pub struct SyncOutputTarget {
+    pub slot_idx: i64 = 0,
+    pub endpoint_id: String = "",
+    pub label: String = "",
+    pub enabled: bool = false,
+    pub gain_scalar: f32 = 1.0,
+    pub muted: bool = false,
+    pub delay_ms: f32 = 0.0,
+    pub asrc_enabled: bool = true,
+    pub active: bool = false,
+    pub measured_drift_ppm: f32 = 0.0,
+    pub asrc_ppm_offset: i64 = 0,
+    pub buffer_fill_pct: f32 = 50.0,
+    pub underruns: u64 = 0,
+    pub overruns: u64 = 0,
+    pub peak_dbfs: f32 = -120.0,
+    pub callback_us_p99: u32 = 0,
+}
+
+pub struct MicBusConfig {
+    pub active_source_id: String = "",
+    pub secondary_source_id: String = "",
+    pub secondary_mix_gain: f32 = 0.0,
+    pub virtual_mic_sink_id: String = "",
+    pub gain_db: f32 = 0.0,
+    pub soft_muted: bool = false,
+    pub noise_gate_enabled: bool = true,
+    pub gate_threshold_db: f32 = -42.0,
+    pub gate_attack_ms: i32 = 8,
+    pub gate_release_ms: i32 = 140,
+    pub sidetone_enabled: bool = false,
+    pub sidetone_gain: f32 = 0.35,
+    pub sidetone_output_id: String = "",
+}
+
+pub struct MicBusTelemetry {
+    pub running: bool = false,
+    pub input_dbfs: f32 = -120.0,
+    pub output_dbfs: f32 = -120.0,
+    pub gate_open: bool = false,
+    pub gate_gain_linear: f32 = 1.0,
+    pub soft_mute_gain: f32 = 1.0,
+    pub hot_swap_count: u32 = 0,
+    pub xruns: u64 = 0,
+}
+
+pub struct AudioProfile {
+    pub id: String = "",
+    pub name: String = "",
+    pub description: String = "",
+    pub default_speaker_id: String = "",
+    pub comms_speaker_id: String = "",
+    pub default_mic_id: String = "",
+    pub comms_mic_id: String = "",
+    pub lock_decoupled_mic: bool = false,
+    pub bt_hfp_guard: bool = true,
+    pub sync_enabled: bool = false,
+    pub sync_target_a_id: String = "",
+    pub sync_target_a_delay_ms: f32 = 0.0,
+    pub sync_target_b_id: String = "",
+    pub sync_target_b_delay_ms: f32 = 0.0,
+    pub hotkey_label: String = "",
+}
+
+pub struct AudioEventRecord {
+    pub kind: i32 = EV_NONE,
+    pub arg_i32: i32 = 0,
+    pub endpoint_id: String = "",
+}
+
+pub struct PeakReading {
+    pub peak_l: f32 = 0.0,
+    pub peak_r: f32 = 0.0,
+    pub dbfs: f32 = -120.0,
+}
+
+pub fn transport_label(transport: i32) -> String {
+    return match transport {
+        1 => "USB",
+        2 => "BT A2DP",
+        3 => "BT HFP",
+        4 => "HDMI / DP",
+        5 => "Analog",
+        6 => "Virtual (SysVAD)",
+        7 => "Virtual (VB-CABLE)",
+        8 => "Sone VAD",
+        _ => "System",
+    }
+}
+
+pub fn bus_tier_label(tier: i32) -> String {
+    return match tier {
+        0 => "Tier 0 · Zero-Driver Loopback",
+        1 => "Tier 1 · Signed Virtual Cable",
+        2 => "Tier 2 · Sone WaveRT SHM",
+        _ => "Tier 0 · Zero-Driver Loopback",
+    }
+}

@@ -1,0 +1,264 @@
+//! Sone L1-L2 Core Unit Tests:
+//!   - Tier 0/1/2 virtual bus detection, switching, and graceful fallback
+//!   - Bluetooth HFP auto-protection guard & desk mic restoration
+//!   - Decoupled Mic/Speaker lock & per-app routing policy
+//!   - Seamless Virtual Mic hot-swap FSM (0 dropped handles)
+//!   - Dual-BT sync clamping, proportional master volume, pulse calibration math, health summary
+//!   - Profile JSON round-trip & atomic file persistence
+//!   - SoneEngine demo fixture & favorite-mic cycling
+package tests.test_sone_core
+
+import std.collections.{Vec}
+import std.text.{contains}
+import x.sone.bus.backend.{
+    fallback_tier, is_tier_available, probe_from_endpoints, switch_bus_tier,
+    tier_install_guidance,
+}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{
+    BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD,
+    FLOW_CAPTURE, FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_CONSOLE,
+    ROLE_MULTIMEDIA, TRANSPORT_BLUETOOTH_A2DP, TRANSPORT_BLUETOOTH_HFP,
+    TRANSPORT_USB, TRANSPORT_VIRTUAL_SONE, TRANSPORT_VIRTUAL_VBCABLE,
+    AudioEndpoint, BtHfpStatus, MicBusConfig, SyncOutputTarget,
+    VirtualBusStatus,
+}
+import x.sone.profiles.store.{
+    SoneConfigState, builtin_profiles, decode_config_json,
+    decode_favorite_mics_tsv, default_hotkeys, encode_config_json,
+    encode_favorite_mics_tsv, load_config_from_path, save_config_to_path,
+}
+import x.sone.routing.router.{
+    MicHotSwapState, evaluate_hfp_guard, find_best_physical_mic,
+    next_favorite_mic_id,
+}
+import x.sone.sync.controller.{
+    CalibState, apply_master_volume_proportional, clamp_calib_bpm,
+    clamp_delay_ms, clamp_gain_scalar, clamp_mic_cfg,
+    delay_ms_to_watermark_pct, summarize_sync_health,
+}
+
+fn make_ep(id: String, name: String, flow: i32, transport: i32, bt: bool, hfp: bool, virt: bool) -> AudioEndpoint {
+    return AudioEndpoint {
+        id: id,
+        name: name,
+        adapter: "",
+        flow: flow,
+        state: 1,
+        transport: transport,
+        is_bluetooth: bt,
+        is_hfp_profile: hfp,
+        is_virtual_cable: virt,
+        volume_scalar: 0.8,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        is_favorite: !virt && !hfp,
+    }
+}
+
+@test
+@io
+fn test_virtual_bus_tiers_and_fallback() -> void {
+    // 1. No virtual drivers -> strictly Tier 0
+    let mut plain: Vec[AudioEndpoint] = Vec.new()
+    plain.push(make_ep("spk1", "Speakers", FLOW_RENDER, TRANSPORT_USB, false, false, false))
+    let st0 = probe_from_endpoints(plain.as_slice(), VirtualBusStatus {})
+    assert_msg(st0.detected_tier == BUS_TIER0_LOOPBACK, "tier0 detected")
+    assert_msg(st0.active_tier == BUS_TIER0_LOOPBACK, "tier0 active")
+    assert_msg(!st0.tier1_available && !st0.tier2_available, "no tier1/2")
+    assert_msg(fallback_tier(st0, BUS_TIER2_SONE_VAD) == BUS_TIER0_LOOPBACK, "fallback t2->t0")
+
+    let err_t1 = switch_bus_tier(st0, BUS_TIER1_SIGNED_CABLE, true)
+    assert_msg(err_t1.is_err(), "cannot activate missing tier 1")
+
+    // 2. Signed VB-CABLE / Virtual Cable present -> Tier 1 detected
+    let mut t1_eps: Vec[AudioEndpoint] = Vec.new()
+    t1_eps.push(make_ep("cable-in", "CABLE Input (VB-Audio)", FLOW_RENDER, TRANSPORT_VIRTUAL_VBCABLE, false, false, true))
+    t1_eps.push(make_ep("cable-out", "CABLE Output (VB-Audio)", FLOW_CAPTURE, TRANSPORT_VIRTUAL_VBCABLE, false, false, true))
+    let st1 = probe_from_endpoints(t1_eps.as_slice(), VirtualBusStatus { active_tier: BUS_TIER2_SONE_VAD })
+    assert_msg(st1.tier1_available && !st1.tier2_available, "tier1 detected only")
+    assert_msg(st1.detected_tier == BUS_TIER1_SIGNED_CABLE, "detected tier1")
+    assert_msg(st1.active_tier == BUS_TIER1_SIGNED_CABLE, "clamped t2->t1")
+    assert_msg(st1.virtual_speaker_id == "cable-in" && st1.virtual_mic_id == "cable-out", "virtual ids")
+    assert_msg(is_tier_available(st1, BUS_TIER0_LOOPBACK) && is_tier_available(st1, BUS_TIER1_SIGNED_CABLE), "t0/t1 avail")
+
+    let switched0 = switch_bus_tier(st1, BUS_TIER0_LOOPBACK, true)
+    assert_msg(switched0.is_ok(), "switch to tier 0")
+    match switched0 {
+        Ok(s) => { assert_msg(s.active_tier == BUS_TIER0_LOOPBACK, "switched active t0") },
+        Err(_) => { assert(false) },
+    }
+
+    // 3. Tier 2 Sone VAD detected
+    let mut t2_eps: Vec[AudioEndpoint] = Vec.new()
+    t2_eps.push(make_ep("svad-spk", "Sone VAD Speaker", FLOW_RENDER, TRANSPORT_VIRTUAL_SONE, false, false, true))
+    t2_eps.push(make_ep("svad-mic", "Sone VAD Mic", FLOW_CAPTURE, TRANSPORT_VIRTUAL_SONE, false, false, true))
+    let st2 = probe_from_endpoints(t2_eps.as_slice(), VirtualBusStatus {})
+    assert_msg(st2.tier2_available && st2.detected_tier == BUS_TIER2_SONE_VAD, "tier2 detected")
+    assert_msg(contains(tier_install_guidance(BUS_TIER1_SIGNED_CABLE), "Sone Virtual Speaker"), "guidance brand")
+}
+
+@test
+fn test_bt_hfp_guard_and_mic_hotswap() -> void {
+    let mut eps: Vec[AudioEndpoint] = Vec.new()
+    let mut xm5 = make_ep("bt-xm5", "Sony WH-1000XM5", FLOW_RENDER, TRANSPORT_BLUETOOTH_A2DP, true, false, false)
+    xm5.is_default_console = true
+    eps.push(xm5)
+    let mut xm5_hfp = make_ep("bt-xm5-hfp", "Sony WH-1000XM5 Hands-Free", FLOW_CAPTURE, TRANSPORT_BLUETOOTH_HFP, true, true, false)
+    xm5_hfp.is_default_comms = true
+    eps.push(xm5_hfp)
+    eps.push(make_ep("usb-mv7", "Shure MV7", FLOW_CAPTURE, TRANSPORT_USB, false, false, false))
+    eps.push(make_ep("usb-wave3", "Elgato Wave:3", FLOW_CAPTURE, TRANSPORT_USB, false, false, false))
+
+    assert_msg(find_best_physical_mic(eps.as_slice()) == "usb-mv7", "best usb mic")
+
+    let hfp0 = BtHfpStatus { guard_enabled: true, preferred_mic_id: "" }
+    let (hfp1, should_restore) = evaluate_hfp_guard(hfp0, eps.as_slice())
+    assert_msg(should_restore, "guard should restore desk mic")
+    assert_msg(hfp1.hfp_protected && hfp1.bt_a2dp_active && hfp1.bt_hfp_detected, "guard status flags")
+    assert_msg(hfp1.preferred_mic_id == "usb-mv7" && hfp1.interventions == 1, "intervention recorded")
+
+    // Seamless Virtual Mic hot-swap FSM keeps dropped_handles == 0
+    let mut fsm = MicHotSwapState.create("sone-virt-mic-01", "usb-mv7")
+    let r1 = fsm.swap_now("usb-wave3")
+    assert_msg(r1.is_ok() && fsm.active_source_id == "usb-wave3", "swapped to wave3")
+    assert_msg(fsm.previous_source_id == "usb-mv7" && fsm.swap_count == 1 && fsm.dropped_handles == 0, "0 dropped handles")
+    let r_noop = fsm.swap_now("usb-wave3")
+    assert_msg(r_noop.is_ok() && fsm.swap_count == 1, "noop swap")
+
+    // Favorite mic cycling wraps cleanly
+    let next1 = next_favorite_mic_id(eps.as_slice(), "usb-mv7")
+    assert_msg(next1 == "usb-wave3", "cycle mv7->wave3")
+    let next2 = next_favorite_mic_id(eps.as_slice(), "usb-wave3")
+    assert_msg(next2 == "usb-mv7", "cycle wave3->mv7")
+}
+
+@test
+fn test_sync_controller_calibration_and_health() -> void {
+    assert_msg(clamp_delay_ms(-20.0) == 0.0, "delay clamp low")
+    assert_msg(clamp_delay_ms(650.0) == 400.0, "delay clamp high")
+    assert_msg(clamp_gain_scalar(-1.0) == 0.0 && clamp_gain_scalar(2.5) == 1.5, "gain clamp")
+    assert_msg(clamp_calib_bpm(10) == 40 && clamp_calib_bpm(400) == 200, "bpm clamp")
+
+    let dsp = clamp_mic_cfg(MicBusConfig { gain_db: 99.0, gate_threshold_db: -120.0, gate_attack_ms: 0, gate_release_ms: 999 })
+    assert_msg(dsp.gain_db == 24.0 && dsp.gate_threshold_db == -80.0 && dsp.gate_attack_ms == 1 && dsp.gate_release_ms == 500, "dsp clamp")
+
+    let wm0 = delay_ms_to_watermark_pct(0.0)
+    let wm200 = delay_ms_to_watermark_pct(200.0)
+    assert_msg(wm200 > wm0 && wm0 >= 10.0 && wm200 <= 90.0, "watermark monotonic")
+
+    // Interactive pulse calibration math
+    let mut cal = CalibState.create()
+    cal.bpm = 120
+    assert_msg(cal.beat_period_ms() > 499.0 && cal.beat_period_ms() < 501.0, "120 bpm = 500ms")
+    let _ = cal.record_tap_pair(1000, 1030)
+    let avg = cal.record_tap_pair(1500, 1550)
+    assert_msg(avg > 39.0 && avg < 41.0 && cal.sample_count == 2, "avg tap delta 40ms")
+    let (da, db) = CalibState.recommend_delays(10.0, 20.0, 15.0)
+    assert_msg(da == 10.0 && db == 35.0, "recommend delays pos")
+    let (da2, db2) = CalibState.recommend_delays(10.0, 20.0, -5.0)
+    assert_msg(da2 == 15.0 && db2 == 20.0, "recommend delays neg")
+
+    // Proportional master volume scaling preserves relative balance
+    let mut targets: Vec[SyncOutputTarget] = Vec.new()
+    targets.push(SyncOutputTarget { slot_idx: 0, enabled: true, gain_scalar: 1.0, delay_ms: 30.0, buffer_fill_pct: 45.0, measured_drift_ppm: -10.0, asrc_ppm_offset: 100 })
+    targets.push(SyncOutputTarget { slot_idx: 1, enabled: true, gain_scalar: 0.5, delay_ms: 10.0, buffer_fill_pct: 42.0, measured_drift_ppm: 12.0, asrc_ppm_offset: -120 })
+    apply_master_volume_proportional(mut targets, 0.8)
+    assert_msg(targets[0].gain_scalar > 0.79 && targets[0].gain_scalar < 0.81, "master slot0 0.8")
+    assert_msg(targets[1].gain_scalar > 0.39 && targets[1].gain_scalar < 0.41, "master slot1 0.4")
+
+    let health = summarize_sync_health(true, targets.as_slice())
+    assert_msg(health.healthy && health.active_targets == 2 && health.total_underruns == 0, "sync health ok")
+    assert_msg(health.max_abs_drift_ppm > 11.9 && health.max_abs_asrc_ppm == 120, "drift summary")
+}
+
+@test
+@io
+fn test_profiles_json_and_persistence() -> void {
+    let hks = default_hotkeys()
+    assert_msg(hks.len() >= 5, "default hotkeys")
+
+    let mut favs: Vec[String] = Vec.new()
+    favs.push("usb-shure-mv7")
+    favs.push("usb-elgato-wave3")
+    let tsv = encode_favorite_mics_tsv(favs.as_slice())
+    let favs_back = decode_favorite_mics_tsv(tsv)
+    assert_msg(favs_back.len() == 2 && favs_back[0] == "usb-shure-mv7" && favs_back[1] == "usb-elgato-wave3", "fav mics tsv")
+
+    let profs = builtin_profiles()
+    assert_msg(profs.len() == 4, "4 builtin profiles")
+    let cfg = SoneConfigState {
+        active_profile_id: "focus-call",
+        preferred_bus_tier: BUS_TIER1_SIGNED_CABLE,
+        lock_decoupled_mic: true,
+        bt_hfp_guard: true,
+        preferred_mic_id: "usb-shure-mv7",
+        favorite_mics_tsv: tsv,
+        sync_target_a_delay_ms: 42.5,
+        sync_target_b_delay_ms: 15.0,
+        global_mic_muted: true,
+    }
+    let json = encode_config_json(cfg, profs.as_slice())
+    assert_msg(contains(json, "\"Dual BT Cinema\"") && contains(json, "\"Focus Call\""), "profile names in json")
+    match decode_config_json(json) {
+        Ok((c2, p2)) => {
+            assert_msg(c2.active_profile_id == "focus-call", "roundtrip active profile")
+            assert_msg(c2.preferred_bus_tier == BUS_TIER1_SIGNED_CABLE, "roundtrip tier")
+            assert_msg(c2.global_mic_muted && c2.bt_hfp_guard, "roundtrip bools")
+            assert_msg(c2.sync_target_a_delay_ms > 42.4 && c2.sync_target_a_delay_ms < 42.6, "roundtrip delay")
+            assert_msg(p2.len() == 4, "roundtrip profiles count")
+        },
+        Err(e) => {
+            assert_msg(false, "decode failed: " + e)
+        },
+    }
+
+    let test_path = "kova-out\\test_sone_config.json"
+    let saved = save_config_to_path(test_path, cfg, profs.as_slice())
+    assert_msg(saved, "atomic save config")
+    let (loaded_cfg, loaded_profs) = load_config_from_path(test_path)
+    assert_msg(loaded_cfg.active_profile_id == "focus-call" && loaded_profs.len() == 4, "atomic load config")
+}
+
+@test
+@io
+fn test_engine_demo_end_to_end() -> void {
+    let mut eng = SoneEngine.new_demo()
+    assert_msg(eng.demo_mode && eng.endpoints.len() == 8 && eng.sessions.len() == 5, "demo fixture counts")
+    assert_msg(eng.sync_running && eng.sync_targets.len() == 2, "demo sync active")
+    assert_msg(eng.hfp.hfp_protected && eng.bus.tier1_available, "demo hfp & bus")
+
+    // Default switch, volume, mute
+    assert_msg(eng.set_default_endpoint("spk-desk-monitors", ROLE_CONSOLE | ROLE_MULTIMEDIA).is_ok(), "switch speaker")
+    assert_msg(eng.set_endpoint_volume("bt-sony-xm5", 0.65).is_ok(), "set volume")
+    assert_msg(eng.set_endpoint_mute("bt-sony-xm5", true).is_ok(), "set mute")
+    assert_msg(eng.toggle_global_mic_mute(), "global mic mute on")
+    assert_msg(!eng.toggle_global_mic_mute(), "global mic mute off")
+
+    // Favorite mic cycling & hot-swap
+    let swapped = eng.cycle_favorite_mic()
+    assert_msg(swapped == "usb-elgato-wave3" && eng.mic_stats.hot_swap_count >= 1, "cycle mic hot-swap")
+
+    // Per-app routing & volume
+    assert_msg(eng.set_app_route(14208, FLOW_RENDER, "bt-airpods-pro2").is_ok(), "route chrome")
+    assert_msg(eng.set_app_volume(14208, 0.5, false).is_ok(), "volume chrome")
+
+    // Sync target update & calibration pulse
+    assert_msg(eng.update_sync_target(0, 0.9, false, 55.0, true).is_ok(), "update slot 0")
+    assert_msg(eng.sync_targets[0].delay_ms > 54.9 && eng.sync_targets[0].delay_ms < 55.1, "delay persisted")
+    assert_msg(eng.toggle_calib_pulse(90).is_ok() && eng.calib_running, "calib start")
+    assert_msg(eng.toggle_calib_pulse(90).is_ok() && !eng.calib_running, "calib stop")
+
+    // Bus tier switch (Tier 1 -> Tier 0 -> Tier 1; Tier 2 unavailable)
+    assert_msg(eng.set_bus_tier(BUS_TIER0_LOOPBACK).is_ok() && eng.bus.active_tier == BUS_TIER0_LOOPBACK, "bus to t0")
+    assert_msg(eng.set_bus_tier(BUS_TIER2_SONE_VAD).is_err(), "bus t2 unavailable")
+    assert_msg(eng.set_bus_tier(BUS_TIER1_SIGNED_CABLE).is_ok() && eng.bus.active_tier == BUS_TIER1_SIGNED_CABLE, "bus back t1")
+
+    // Apply profile
+    assert_msg(eng.apply_profile("focus-call").is_ok() && eng.active_profile_id == "focus-call" && !eng.sync_running, "apply focus-call")
+    assert_msg(eng.apply_profile("dual-bt-cinema").is_ok() && eng.sync_running, "apply dual-bt-cinema")
+    assert_msg(eng.journal.last_seq > 5, "journal published deltas")
+    let _ = eng.set_default_endpoint("bt-sony-xm5", ROLE_COMMUNICATIONS)
+    assert_msg(eng.hfp.guard_enabled, "hfp guard stays enabled")
+}

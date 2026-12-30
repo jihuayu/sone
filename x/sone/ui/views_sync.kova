@@ -1,0 +1,503 @@
+//! Sone L4 View 2 — Dual-Bluetooth Cinema Sync Console & Pulse Calibration.
+//!
+//! Features:
+//!   - Visual fan-out diagram (`System Audio -> Sone Virtual Speaker -> [A] + [B]`)
+//!   - Independent volume faders, L/R balance, mute, and live stereo dBFS meters
+//!   - Precision 0-400 ms Latency Offset slider with concentric capsule track & RollingCounter
+//!   - Live ASRC Clock-Drift telemetry (ppm + 38-tick buffer watermark + p99 latency)
+//!   - Interactive Pulse / Tap Calibration bar + LAN Phone Remote QR/PIN pill (`sone serve`)
+package x.sone.ui.views_sync
+
+import std.fmt.{fmt_i64, fmt_u64}
+import std.text.{byte_at}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{SyncOutputTarget, bus_tier_label}
+import x.sone.ui.layout.{CONTENT_GAP, SoneLayout, rect_contains}
+import x.sone.ui.motion.{SoneMotion}
+import x.sone.ui.theme.{
+    CARD_RADIUS, SoneTheme, dbfs_to_norm01, paint_capsule_slider,
+    paint_concentric_pill, paint_fiber_conduit, paint_milled_slider,
+    paint_signal_dot_pill, paint_studio_card, paint_twin_sine_oscilloscope,
+    paint_vu_meter_peak_hold,
+}
+import x.ui.{SurfaceRect}
+import x.ui.kit.vector_icons.{IconId, paint_icon}
+import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
+import x.ui.paint.{Paint, Painter, RRect}
+import x.ui.shadcn.components.{bounds, label_width, paint_label}
+import x.ui.shadcn.craft.{concentric_radius}
+import x.ui.shadcn.sidebar_widgets.{RollingCounter, paint_discrete_tick_bar, paint_rolling_counter}
+import x.ui.shadcn.theme.{alpha_tint}
+
+pub const SYNC_FLOW_H: f32 = 88.0
+pub const SYNC_BOTTOM_H: f32 = 178.0
+
+pub struct SyncHit {
+    pub kind: String = "",
+    pub slot_idx: i64 = -1,
+    pub value: f32 = 0.0,
+    pub bpm: u32 = 90,
+}
+
+fn fmt_pct(scalar: f32) -> String {
+    return fmt_i64(builtin.lossy_to[i64](scalar * 100.0 + 0.5)) + "%"
+}
+
+fn fmt_ppm(ppm: f32) -> String {
+    let tenths = builtin.lossy_to[i64](ppm * 10.0 + (if ppm >= 0.0 { 0.5 } else { -0.5 }))
+    let abs_t = if tenths < 0 { 0 - tenths } else { tenths }
+    let whole = abs_t / 10
+    let frac = abs_t % 10
+    let sign = if tenths > 0 { "+" } else if tenths < 0 { "-" } else { "" }
+    return sign + fmt_i64(whole) + "." + fmt_i64(frac) + " ppm"
+}
+
+fn fmt_asrc_ratio(ppm_offset: i64) -> String {
+    let scaled = 100000 + ppm_offset / 10
+    let whole = scaled / 100000
+    let frac = scaled % 100000
+    let mut pad = ""
+    if frac < 10 { pad = "0000" }
+    else if frac < 100 { pad = "000" }
+    else if frac < 1000 { pad = "00" }
+    else if frac < 10000 { pad = "0" }
+    return fmt_i64(whole) + "." + pad + fmt_i64(frac) + "x"
+}
+
+pub fn paint_sync_view(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    let c = lay.content_rect
+    let mut y = c.y
+
+    // 1) Virtual Speaker Fan-Out Signal Flow Card
+    let flow_r = bounds(c.x, y, c.w, SYNC_FLOW_H)
+    paint_studio_card(mut p, t, flow_r, CARD_RADIUS, true, dpi)
+
+    let name_a = if engine.sync_targets.len() > 0 { engine.sync_targets[0].label } else { "Listener A" }
+    let name_b = if engine.sync_targets.len() > 1 { engine.sync_targets[1].label } else { "Listener B" }
+    let fcy = flow_r.y + flow_r.h * 0.5
+    let flow_col = if engine.sync_running { t.accent_live } else { t.meta_text }
+    let bt_col = if engine.sync_running { t.accent_bt } else { t.meta_text }
+
+    // Node 1: System Audio
+    let n1 = bounds(flow_r.x + 20.0, fcy - 20.0, 148.0, 40.0)
+    p.draw_rrect(RRect.uniform(n1, 10.0), Paint.fill(if t.is_dark { 0xffffff0b } else { 0x09090b08 }))
+    paint_icon(mut p, IconId.Activity, n1.x + 12.0, fcy - 7.0, 14.0, t.icon_text, dpi)
+    paint_label(mut p, n1.x + 34.0, fcy, "System Audio", 12.5, t.primary_text, true)
+
+    // Luminous Bezier acoustic fiber conduit 1 -> 2
+    let a1_x0 = n1.x + n1.w + 4.0
+    let a1_x1 = a1_x0 + 52.0
+    paint_fiber_conduit(mut p, a1_x0, fcy, a1_x1, fcy, flow_col, 0.56, engine.sync_running)
+
+    // Node 2: Sone Virtual Speaker (active tier pill)
+    let n2 = bounds(a1_x1 + 4.0, fcy - 24.0, 232.0, 48.0)
+    p.draw_rrect(RRect.uniform(n2, 10.0), Paint.fill(alpha_tint(t.accent_bt, if t.is_dark { 26 } else { 20 })))
+    p.draw_rrect(RRect.uniform(n2, 10.0), Paint.stroke_inside(alpha_tint(t.accent_bt, 90), 1.0))
+    paint_label(mut p, n2.x + 14.0, fcy - 7.0, "Sone Virtual Speaker", 12.5, t.primary_text, true)
+    paint_label(mut p, n2.x + 14.0, fcy + 10.0, bus_tier_label(engine.bus.active_tier), 10.5, t.accent_bt, false)
+
+    // Luminous Bezier fan-out fiber conduits -> [A] + [B]
+    let dest_x = n2.x + n2.w + 56.0
+    paint_fiber_conduit(mut p, n2.x + n2.w + 4.0, fcy, dest_x - 4.0, fcy - 18.0, t.accent_live, 0.34, engine.sync_running)
+    paint_fiber_conduit(mut p, n2.x + n2.w + 4.0, fcy, dest_x - 4.0, fcy + 18.0, t.accent_bt, 0.72, engine.sync_running)
+
+    // Right: Master Sync Start/Stop button (computed first so fan-out pills never overlap)
+    let btn_w: f32 = 152.0
+    let btn_r = bounds(flow_r.x + flow_r.w - 20.0 - btn_w, fcy - 18.0, btn_w, 36.0)
+    let btn_col = if engine.sync_running { t.accent_live } else { t.accent_bt }
+
+    // Target pills A & B (constrained safely left of the Sync button)
+    let max_pill_w = max_f32(120.0, min_f32(236.0, btn_r.x - 24.0 - dest_x))
+    let na = bounds(dest_x, fcy - 30.0, max_pill_w, 24.0)
+    let nb = bounds(dest_x, fcy + 6.0, max_pill_w, 24.0)
+    p.draw_rrect(RRect.uniform(na, 12.0), Paint.fill(if t.is_dark { 0xffffff0b } else { 0x09090b08 }))
+    p.draw_circle(na.x + 12.0, na.y + 12.0, 3.0, Paint.fill(t.accent_live))
+    let da = p.push_clip_rect(bounds(na.x + 22.0, na.y, max_f32(10.0, na.w - 30.0), na.h))
+    paint_label(mut p, na.x + 22.0, na.y + 12.0, name_a, 11.5, t.primary_text, false)
+    p.pop_clip_rect(da)
+
+    p.draw_rrect(RRect.uniform(nb, 12.0), Paint.fill(if t.is_dark { 0xffffff0b } else { 0x09090b08 }))
+    p.draw_circle(nb.x + 12.0, nb.y + 12.0, 3.0, Paint.fill(t.accent_bt))
+    let db = p.push_clip_rect(bounds(nb.x + 22.0, nb.y, max_f32(10.0, nb.w - 30.0), nb.h))
+    paint_label(mut p, nb.x + 22.0, nb.y + 12.0, name_b, 11.5, t.primary_text, false)
+    p.pop_clip_rect(db)
+
+    p.draw_rrect(RRect.uniform(btn_r, 10.0), Paint.fill(alpha_tint(btn_col, if hover_kind == "sync_toggle" { 52 } else { 36 })))
+    p.draw_rrect(RRect.uniform(btn_r, 10.0), Paint.stroke_inside(alpha_tint(btn_col, 110), 1.0))
+    p.draw_circle(btn_r.x + 18.0, fcy, 3.5, Paint.fill(btn_col))
+    paint_label(mut p, btn_r.x + 29.0, fcy, if engine.sync_running { "Sync live · Stop" } else { "Start dual sync" }, 12.5, t.primary_text, true)
+
+    y = y + SYNC_FLOW_H + 20.0
+
+    // 2) Dual Headphone Target Cards (Listener A & Listener B)
+    let card_w = (c.w - CONTENT_GAP) * 0.5
+    let card_h = max_f32(310.0, c.h - (y - c.y) - SYNC_BOTTOM_H - 20.0)
+
+    if engine.sync_targets.len() > 0 {
+        paint_target_card(
+            mut p, t, bounds(c.x, y, card_w, card_h),
+            engine.sync_targets[0], "Listener A", t.accent_live,
+            motion.delay_counter_a,
+            if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.sync_targets[0].peak_dbfs), motion.meter_a_l) } else { 0.0 },
+            if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.sync_targets[0].peak_dbfs), motion.meter_a_r) } else { 0.0 },
+            hover_kind, hover_idx, dpi,
+        )
+    }
+    if engine.sync_targets.len() > 1 {
+        paint_target_card(
+            mut p, t, bounds(c.x + card_w + CONTENT_GAP, y, card_w, card_h),
+            engine.sync_targets[1], "Listener B", t.accent_bt,
+            motion.delay_counter_b,
+            if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.sync_targets[1].peak_dbfs), motion.meter_b_l) } else { 0.0 },
+            if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.sync_targets[1].peak_dbfs), motion.meter_b_r) } else { 0.0 },
+            hover_kind, hover_idx, dpi,
+        )
+    }
+
+    y = y + card_h + 20.0
+
+    // 3) Bottom Deck: Interactive Pulse Calibration | LAN Phone Remote (`sone serve`)
+    paint_calibration_card(mut p, t, bounds(c.x, y, card_w, SYNC_BOTTOM_H), engine, motion, hover_kind, dpi)
+    paint_remote_card(mut p, t, bounds(c.x + card_w + CONTENT_GAP, y, card_w, SYNC_BOTTOM_H), engine, hover_kind, dpi)
+}
+
+fn paint_target_card(
+    mut p: Painter,
+    t: SoneTheme,
+    r: SurfaceRect,
+    tgt: SyncOutputTarget,
+    role_title: String,
+    accent: u32,
+    delay_ctr: RollingCounter,
+    peak_l: f32,
+    peak_r: f32,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    paint_studio_card(mut p, t, r, CARD_RADIUS, false, dpi)
+    let x = r.x + 22.0
+    let iw = r.w - 44.0
+
+    // Header: Listener role + BT device name + live Mute pill
+    p.draw_circle(x + 4.0, r.y + 24.0, 3.5, Paint.fill(if tgt.muted { t.accent_mute } else { accent }))
+    paint_label(mut p, x + 15.0, r.y + 24.0, role_title, 11.5, accent, true)
+    paint_label(mut p, x, r.y + 46.0, tgt.label, 17.0, t.primary_text, true)
+
+    let mute_r = bounds(r.x + r.w - 22.0 - 76.0, r.y + 18.0, 76.0, 28.0)
+    paint_signal_dot_pill(mut p, t, mute_r, if tgt.muted { t.accent_mute } else { t.icon_text }, if tgt.muted { 36 } else { 16 }, dpi)
+    let mt = if tgt.muted { "Muted" } else { "Mute" }
+    paint_label(mut p, mute_r.x + (mute_r.w - label_width(mt, 11.5, true)) * 0.5, mute_r.y + 14.0, mt, 11.5, if tgt.muted { t.accent_mute } else { t.primary_text }, true)
+
+    // Ballistic peak-hold stereo VU meter strip
+    paint_vu_meter_peak_hold(mut p, t, bounds(x, r.y + 68.0, iw, 12.0), peak_l, peak_r, min_f32(1.0, peak_l + 0.06), min_f32(1.0, peak_r + 0.05), tgt.muted, dpi)
+
+    // Independent Volume milled tick-scale fader (0..150%)
+    let vy = r.y + 98.0
+    paint_label(mut p, x, vy + 8.0, "Output volume", 12.0, t.icon_text, false)
+    let vtxt = fmt_pct(tgt.gain_scalar)
+    paint_label(mut p, x + iw - label_width(vtxt, 12.0, true), vy + 8.0, vtxt, 12.0, t.primary_text, true)
+    paint_milled_slider(
+        mut p, t, bounds(x, vy + 24.0, iw, 22.0),
+        clamp01_f32(tgt.gain_scalar / 1.5),
+        accent, tgt.muted,
+        hover_kind == "sync_vol" && hover_idx == tgt.slot_idx,
+        15,
+        dpi,
+    )
+
+    // L/R Balance subtle center-detent bar
+    let by = vy + 54.0
+    paint_label(mut p, x, by + 6.0, "L / R balance", 11.0, t.meta_text, false)
+    let bal_w = iw * 0.42
+    let bal_x = x + iw - bal_w
+    p.draw_rrect(RRect.uniform(bounds(bal_x, by + 4.0, bal_w, 4.0), 2.0), Paint.fill(t.track_bg))
+    p.draw_circle(bal_x + bal_w * 0.5, by + 6.0, 4.5, Paint.fill(if t.is_dark { 0xf4f4f6ff } else { 0x18181bff }))
+    paint_label(mut p, bal_x - 16.0, by + 6.0, "L", 10.0, t.meta_text, false)
+    paint_label(mut p, bal_x + bal_w + 8.0, by + 6.0, "R", 10.0, t.meta_text, false)
+
+    // Precision 0 - 400 ms Latency Offset Deck (concentric capsule + RollingCounter)
+    let dy = r.y + 184.0
+    paint_label(mut p, x, dy + 10.0, "Latency offset", 12.0, t.icon_text, false)
+    paint_rolling_counter(
+        mut p, t.base,
+        bounds(x + iw - 104.0, dy - 4.0, 104.0, 28.0),
+        delay_ctr, 20.0, t.primary_text, "", " ms",
+    )
+
+    // Concentric capsule slider track
+    let track_outer = bounds(x, dy + 30.0, iw, 26.0)
+    p.draw_rrect(RRect.uniform(track_outer, 13.0), Paint.fill(if t.is_dark { 0xffffff09 } else { 0x09090b07 }))
+    let inner_sl = bounds(track_outer.x + 5.0, track_outer.y + 3.0, track_outer.w - 10.0, 20.0)
+    paint_capsule_slider(
+        mut p, t, inner_sl,
+        clamp01_f32(tgt.delay_ms / 400.0),
+        accent, false,
+        hover_kind == "sync_delay" && hover_idx == tgt.slot_idx,
+        dpi,
+    )
+
+    // Micro-nudge buttons (-10, -1, +1, +10 ms) with concentric radius
+    let ny = dy + 64.0
+    let labels: [4]String = ["-10 ms", "-1 ms", "+1 ms", "+10 ms"]
+    let nw: f32 = 58.0
+    let mut ni: i64 = 0
+    while ni < 4 {
+        let nr = bounds(x + builtin.lossy_to[f32](ni) * (nw + 6.0), ny, nw, 24.0)
+        paint_concentric_pill(mut p, t, nr, CARD_RADIUS, 6.0, false, hover_kind == "nudge" && hover_idx == tgt.slot_idx * 4 + ni, 0, dpi)
+        let lw = label_width(labels[ni], 10.5, false)
+        paint_label(mut p, nr.x + (nr.w - lw) * 0.5, nr.y + 12.0, labels[ni], 10.5, t.icon_text, false)
+        ni = ni + 1
+    }
+    if iw >= 340.0 {
+        paint_label(mut p, x + iw - label_width("0 – 400 ms", 10.5, false), ny + 12.0, "0 – 400 ms", 10.5, t.meta_text, false)
+    }
+
+    // ASRC Clock-Drift Telemetry Strip (calm & restrained; amber ONLY on high drift)
+    let ty = r.y + r.h - 68.0
+    let high_drift = tgt.measured_drift_ppm > 150.0 || tgt.measured_drift_ppm < -150.0
+    let drift_col = if high_drift { t.accent_warn } else { t.meta_text }
+    let drift_txt = fmt_ppm(tgt.measured_drift_ppm) + (if tgt.asrc_enabled { " · Locked" } else { " · Free-run" }) + "  ·  " + fmt_asrc_ratio(tgt.asrc_ppm_offset)
+    paint_label(mut p, x, ty + 8.0, drift_txt, 11.0, drift_col, false)
+    let stat_txt = fmt_u64(tgt.underruns) + " xruns  ·  p99 " + fmt_u64(builtin.to[u64](tgt.callback_us_p99)) + " us"
+    paint_label(mut p, x + iw - label_width(stat_txt, 10.5, false), ty + 8.0, stat_txt, 10.5, t.meta_text, false)
+
+    // 38-tick buffer fill health gauge (centered at 50%)
+    paint_discrete_tick_bar(
+        mut p, t.base,
+        bounds(x, ty + 24.0, iw, 16.0),
+        clamp01_f32(tgt.buffer_fill_pct / 100.0),
+        38,
+        if high_drift { t.accent_warn } else { accent },
+        dpi,
+    )
+    paint_label(mut p, x, ty + 48.0, "Buffer watermark " + fmt_i64(builtin.lossy_to[i64](tgt.buffer_fill_pct + 0.5)) + "%", 10.5, t.meta_text, false)
+    paint_label(mut p, x + iw - label_width(if tgt.asrc_enabled { "Clock locked" } else { "ASRC off" }, 10.5, true), ty + 48.0, if tgt.asrc_enabled { "Clock locked" } else { "ASRC off" }, 10.5, if high_drift { t.accent_warn } else if tgt.asrc_enabled { t.accent_live } else { t.meta_text }, true)
+}
+
+fn paint_calibration_card(
+    mut p: Painter,
+    t: SoneTheme,
+    r: SurfaceRect,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    hover_kind: String,
+    dpi: f32,
+) -> void {
+    paint_studio_card(mut p, t, r, CARD_RADIUS, false, dpi)
+    let x = r.x + 22.0
+    let iw = r.w - 44.0
+    paint_label(mut p, x, r.y + 24.0, "Pulse calibrate", 14.0, t.primary_text, true)
+    paint_label(mut p, x, r.y + 44.0, "Hear two clicks become one — adjust offset until both headsets fuse sharply.", 11.5, t.meta_text, false)
+
+    // Visual beat indicator ring
+    let beat_cx = x + 30.0
+    let beat_cy = r.y + 94.0
+    let pulse = if engine.calib_running { max_f32(0.0, 1.0 - motion.calib_phase * 2.2) } else { 0.0 }
+    if pulse > 0.02 {
+        p.draw_circle(beat_cx, beat_cy, 18.0 + pulse * 14.0, Paint.fill(alpha_tint(t.accent_warn, builtin.lossy_to[u8](pulse * 70.0))))
+    }
+    p.draw_circle(beat_cx, beat_cy, 18.0, Paint.stroke_center(if engine.calib_running { t.accent_warn } else { t.hairline }, 2.0))
+    p.draw_circle(beat_cx, beat_cy, 6.0, Paint.fill(if engine.calib_running { t.accent_warn } else { t.meta_text }))
+
+    // BPM selector pills (60 / 90 / 120)
+    let bpms: [3]u32 = [60, 90, 120]
+    let bpm_labels: [3]String = ["60 BPM", "90 BPM", "120 BPM"]
+    let mut bx = x + 70.0
+    let mut bi: i64 = 0
+    while bi < 3 {
+        let active = engine.calib_bpm == bpms[bi]
+        let br = bounds(bx, beat_cy - 14.0, 74.0, 28.0)
+        paint_concentric_pill(mut p, t, br, CARD_RADIUS, 6.0, active, hover_kind == "bpm", if active { t.accent_warn } else { 0 }, dpi)
+        let lw = label_width(bpm_labels[bi], 11.5, active)
+        paint_label(mut p, br.x + (br.w - lw) * 0.5, beat_cy, bpm_labels[bi], 11.5, if active { t.primary_text } else { t.icon_text }, active)
+        bx = bx + 82.0
+        bi = bi + 1
+    }
+
+    // Start / Stop pulse button
+    let btn_r = bounds(x + iw - 148.0, beat_cy - 18.0, 148.0, 36.0)
+    let pcol = if engine.calib_running { t.accent_warn } else { t.icon_text }
+    p.draw_rrect(RRect.uniform(btn_r, 10.0), Paint.fill(if engine.calib_running { alpha_tint(t.accent_warn, 38) } else { t.active_fill }))
+    if engine.calib_running {
+        p.draw_rrect(RRect.uniform(btn_r, 10.0), Paint.stroke_inside(alpha_tint(t.accent_warn, 120), 1.0))
+    }
+    let btxt = if engine.calib_running { "Stop calibration" } else { "Pulse calibrate" }
+    paint_label(mut p, btn_r.x + (btn_r.w - label_width(btxt, 12.0, true)) * 0.5, beat_cy, btxt, 12.0, if engine.calib_running { t.accent_warn } else { t.primary_text }, true)
+    let _ = pcol
+
+    // Live Dual-Wave Phase Alignment Oscilloscope (cyan A vs amber B -> emerald lock)
+    let delay_diff: f32 = if engine.sync_targets.len() >= 2 { engine.sync_targets[0].delay_ms - engine.sync_targets[1].delay_ms } else { 0.0 }
+    let shift_rad = delay_diff * 0.045
+    let phase_locked = engine.sync_running && (delay_diff < 30.0 && delay_diff > -30.0)
+    let osc_r = bounds(x, r.y + r.h - 46.0, iw, 34.0)
+    p.draw_rrect(RRect.uniform(osc_r, 8.0), Paint.fill(if t.is_dark { 0xffffff06 } else { 0x09090b04 }))
+    paint_twin_sine_oscilloscope(mut p, t, bounds(osc_r.x + 12.0, osc_r.y + 2.0, osc_r.w - 138.0, osc_r.h - 4.0), shift_rad, motion.calib_phase * 6.28318 + 0.5, phase_locked)
+    let ph_lbl = if phase_locked { "Phase locked · ASRC" } else { "Adjust to fuse waves" }
+    let ph_col = if phase_locked { t.accent_live } else { t.meta_text }
+    paint_label(mut p, osc_r.x + osc_r.w - 12.0 - label_width(ph_lbl, 10.5, phase_locked), osc_r.y + 17.0, ph_lbl, 10.5, ph_col, phase_locked)
+}
+
+fn paint_remote_card(
+    mut p: Painter,
+    t: SoneTheme,
+    r: SurfaceRect,
+    engine: SoneEngine,
+    hover_kind: String,
+    dpi: f32,
+) -> void {
+    let _ = hover_kind
+    paint_studio_card(mut p, t, r, CARD_RADIUS, false, dpi)
+    let x = r.x + 22.0
+    let iw = r.w - 44.0
+    paint_label(mut p, x, r.y + 24.0, "LAN phone remote", 14.0, t.primary_text, true)
+
+    let stat_col = if engine.remote_running { t.accent_live } else { t.meta_text }
+    let stat_txt = if engine.remote_running { "Gateway online" } else { "Standby" }
+    paint_label(mut p, x + iw - label_width(stat_txt, 11.5, true), r.y + 24.0, stat_txt, 11.5, stat_col, true)
+    p.draw_circle(x + iw - label_width(stat_txt, 11.5, true) - 10.0, r.y + 24.0, 3.0, Paint.fill(stat_col))
+
+    // Pure-vector QR-style matrix glyph (7x7 crisp modules, zero bitmap assets!)
+    let qr_s: f32 = 84.0
+    let qr_r = bounds(x, r.y + 52.0, qr_s, qr_s)
+    p.draw_rrect(RRect.uniform(qr_r, 10.0), Paint.fill(0xffffffff))
+    let mod_s: f32 = 8.8
+    let q0x = qr_r.x + 11.0
+    let q0y = qr_r.y + 11.0
+    let pat: [7]String = [
+        "1110111",
+        "1010101",
+        "1110111",
+        "0001001",
+        "1110110",
+        "1011011",
+        "1110101",
+    ]
+    let mut row: i64 = 0
+    while row < 7 {
+        let mut col: i64 = 0
+        while col < 7 {
+            if is_bit_one(pat[row], col) {
+                p.draw_rect(
+                    bounds(q0x + builtin.lossy_to[f32](col) * mod_s, q0y + builtin.lossy_to[f32](row) * mod_s, mod_s - 0.8, mod_s - 0.8),
+                    Paint.fill(0x09090bff),
+                )
+            }
+            col = col + 1
+        }
+        row = row + 1
+    }
+
+    // Pairing URL + 6-digit PIN + CLI command hint
+    let tx = x + qr_s + 22.0
+    paint_label(mut p, tx, r.y + 62.0, "Open on phone", 11.0, t.meta_text, false)
+    let url = "http://192.168.1.42:" + fmt_u64(builtin.to[u64](engine.remote_port))
+    paint_label(mut p, tx, r.y + 80.0, url, 14.0, t.primary_text, true)
+
+    paint_label(mut p, tx, r.y + 106.0, "Pairing PIN", 11.0, t.meta_text, false)
+    let pin = if engine.pairing_code == "" { "482 917" } else { engine.pairing_code }
+    let pin_r = bounds(tx, r.y + 116.0, 108.0, 28.0)
+    p.draw_rrect(RRect.uniform(pin_r, 8.0), Paint.fill(alpha_tint(t.accent_bt, 26)))
+    paint_label(mut p, pin_r.x + 14.0, pin_r.y + 14.0, pin, 14.0, t.accent_bt, true)
+
+    let cmd_hint = "sone serve --port " + fmt_u64(builtin.to[u64](engine.remote_port))
+    paint_label(mut p, tx + 124.0, pin_r.y + 14.0, cmd_hint, 11.0, t.meta_text, false)
+
+    let _ = dpi
+    let _ = concentric_radius(CARD_RADIUS, 6.0)
+}
+
+fn is_bit_one(s: String, idx: i64) -> bool {
+    return byte_at(s, idx) == 49
+}
+
+pub fn hit_test_sync_view(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f32) -> SyncHit {
+    let c = lay.content_rect
+    let y0 = c.y
+
+    // Start / Stop Dual Sync button
+    let flow_r = bounds(c.x, y0, c.w, SYNC_FLOW_H)
+    let fcy = flow_r.y + flow_r.h * 0.5
+    let btn_r = bounds(flow_r.x + flow_r.w - 20.0 - 152.0, fcy - 18.0, 152.0, 36.0)
+    if rect_contains(btn_r, mx, my) {
+        return SyncHit { kind: "sync_toggle" }
+    }
+
+    // Target cards A & B
+    let y_cards = y0 + SYNC_FLOW_H + 20.0
+    let card_w = (c.w - CONTENT_GAP) * 0.5
+    let card_h = max_f32(310.0, c.h - (y_cards - c.y) - SYNC_BOTTOM_H - 20.0)
+    let h0 = hit_target_card(bounds(c.x, y_cards, card_w, card_h), 0, mx, my)
+    if h0.kind != "" { return h0 }
+    let h1 = hit_target_card(bounds(c.x + card_w + CONTENT_GAP, y_cards, card_w, card_h), 1, mx, my)
+    if h1.kind != "" { return h1 }
+
+    // Calibration card
+    let y_bot = y_cards + card_h + 20.0
+    let cal_r = bounds(c.x, y_bot, card_w, SYNC_BOTTOM_H)
+    if rect_contains(cal_r, mx, my) {
+        let x = cal_r.x + 22.0
+        let iw = cal_r.w - 44.0
+        let beat_cy = cal_r.y + 94.0
+        let bpms: [3]u32 = [60, 90, 120]
+        let mut bx = x + 70.0
+        let mut bi: i64 = 0
+        while bi < 3 {
+            if rect_contains(bounds(bx, beat_cy - 14.0, 74.0, 28.0), mx, my) {
+                return SyncHit { kind: "bpm", bpm: bpms[bi] }
+            }
+            bx = bx + 82.0
+            bi = bi + 1
+        }
+        if rect_contains(bounds(x + iw - 148.0, beat_cy - 18.0, 148.0, 36.0), mx, my) {
+            return SyncHit { kind: "calib_toggle" }
+        }
+    }
+    let _ = engine.sync_running
+    return SyncHit {}
+}
+
+fn hit_target_card(r: SurfaceRect, slot_idx: i64, mx: f32, my: f32) -> SyncHit {
+    if !rect_contains(r, mx, my) { return SyncHit {} }
+    let x = r.x + 22.0
+    let iw = r.w - 44.0
+
+    // Mute button
+    if rect_contains(bounds(r.x + r.w - 22.0 - 76.0, r.y + 18.0, 76.0, 28.0), mx, my) {
+        return SyncHit { kind: "sync_mute", slot_idx: slot_idx }
+    }
+    // Volume slider
+    let vy = r.y + 98.0
+    if rect_contains(bounds(x, vy + 20.0, iw, 28.0), mx, my) {
+        let ratio = clamp01_f32((mx - x) / max_f32(1.0, iw))
+        return SyncHit { kind: "sync_vol", slot_idx: slot_idx, value: ratio * 1.5 }
+    }
+    // Latency offset slider (0..400 ms)
+    let dy = r.y + 184.0
+    if rect_contains(bounds(x, dy + 28.0, iw, 30.0), mx, my) {
+        let ratio = clamp01_f32((mx - x - 5.0) / max_f32(1.0, iw - 10.0))
+        return SyncHit { kind: "sync_delay", slot_idx: slot_idx, value: ratio * 400.0 }
+    }
+    // Micro-nudge buttons
+    let ny = dy + 64.0
+    let deltas: [4]f32 = [-10.0, -1.0, 1.0, 10.0]
+    let nw: f32 = 58.0
+    let mut ni: i64 = 0
+    while ni < 4 {
+        if rect_contains(bounds(x + builtin.lossy_to[f32](ni) * (nw + 6.0), ny, nw, 24.0), mx, my) {
+            return SyncHit { kind: "nudge", slot_idx: slot_idx, value: deltas[ni] }
+        }
+        ni = ni + 1
+    }
+    let _ = min_f32(0.0, 0.0)
+    return SyncHit {}
+}

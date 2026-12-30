@@ -1,0 +1,169 @@
+//! Sone UI Craft Verification Tests (C101-C108, Motion, Tooltip, SafeTriangle, CLI).
+package tests.test_sone_ui_craft
+
+import cmd.sone.main.{parse_cli_args}
+import x.sone.ui.layout.{
+    SIDEBAR_WIDGET_COUNT, TOOLBAR_BTN_SIZE, TOOLBAR_COUNT, compute_layout,
+    hit_toolbar_btn, tooltip_clamped_x,
+}
+import x.sone.ui.motion.{SoneMotion, WAIT_INFINITE_MS}
+import x.sone.ui.overlays.{POPOVER_INSET, POPOVER_OUTER_RADIUS, palette_config}
+import x.sone.ui.theme.{CARD_RADIUS, CONTROL_INSET, SoneTheme, perceived_luminance}
+import x.ui.shadcn.components.{bounds}
+import x.ui.shadcn.craft.{
+    CRAFT_PALETTE_INSET, CRAFT_PALETTE_OUTER_RADIUS, CRAFT_ROW_HEIGHT,
+    SubmenuAimState, TOOLTIP_COLD_DELAY_MS, TOOLTIP_GRACE_MS, ToolbarTooltipGroup,
+    concentric_radius,
+}
+
+@test("C101: concentric radii obey r_inner = max(2, r_outer - inset)")
+fn test_c101_concentric_radii() -> void {
+    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 8.0)
+    assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 10.0)
+    assert(concentric_radius(CRAFT_PALETTE_OUTER_RADIUS, CRAFT_PALETTE_INSET) == 8.0)
+    assert(concentric_radius(4.0, 10.0) == 2.0)
+}
+
+@test("C102/C103: palette uses flush 0px search, 40px rows, whitespace group gaps")
+fn test_palette_craft_config() -> void {
+    let cfg = palette_config()
+    assert(cfg.row_height == CRAFT_ROW_HEIGHT)
+    assert(cfg.row_height == 40.0)
+    assert(cfg.group_gap_y >= 10.0)
+    assert(cfg.row_inset == 6.0)
+}
+
+@test("3-tier luminance hierarchy is strictly monotonic in dark and light modes")
+fn test_luminance_tiers() -> void {
+    let dark = SoneTheme.from_dark(true)
+    let dp = perceived_luminance(dark.primary_text)
+    let di = perceived_luminance(dark.icon_text)
+    let dm = perceived_luminance(dark.meta_text)
+    assert(dp > di && di > dm)
+
+    let light = SoneTheme.from_dark(false)
+    let lp = perceived_luminance(light.primary_text)
+    let li = perceived_luminance(light.icon_text)
+    let lm = perceived_luminance(light.meta_text)
+    assert(lp < li && li < lm)
+}
+
+@test("C108: sidebar micro-widget count strictly <= 3")
+fn test_c108_sidebar_restraint() -> void {
+    assert(SIDEBAR_WIDGET_COUNT <= 3)
+    assert(SIDEBAR_WIDGET_COUNT == 3)
+}
+
+@test("ToolbarTooltipGroup 4 golden rules: 400ms cold, 0ms warm, 300ms grace, 0ms click dismiss, 8px clamp")
+fn test_tooltip_golden_rules() -> void {
+    let mut g = ToolbarTooltipGroup.new()
+    assert(!g.is_visible())
+    assert(g.next_deadline_ms(0) == 0)
+
+    // Cold hover waits 400ms
+    g.on_hover(1000, 0)
+    assert(!g.is_visible())
+    assert(!g.tick(1399))
+    assert(g.tick(1000 + TOOLTIP_COLD_DELAY_MS))
+    assert(g.is_visible() && g.active_idx == 0)
+
+    // Warm sibling switch happens in 0ms
+    g.on_hover(1450, 2)
+    assert(g.is_visible() && g.active_idx == 2)
+
+    // Leave enters 300ms grace; re-enter within 300ms restores in 0ms
+    g.on_leave(1500)
+    assert(!g.is_visible())
+    g.on_hover(1700, 3)
+    assert(g.is_visible() && g.active_idx == 3)
+
+    // Leave and wait past 300ms resets to Cold
+    g.on_leave(2000)
+    assert(g.tick(2000 + TOOLTIP_GRACE_MS))
+    assert(!g.is_visible())
+
+    // 0ms pointerdown dismiss suppresses tooltip until leave
+    g.on_hover(3000, 1)
+    assert(g.tick(3400))
+    assert(g.is_visible())
+    g.on_pointer_down(3450)
+    assert(!g.is_visible())
+    g.on_hover(3500, 1)
+    assert(!g.is_visible())
+
+    // Edge clamp >= 8px & 0px flush hit strip
+    let lay = compute_layout(1440.0, 900.0)
+    let tx = tooltip_clamped_x(lay, TOOLBAR_COUNT - 1, 220.0)
+    assert(tx >= 8.0 && tx + 220.0 <= 1440.0 - 8.0)
+    assert(hit_toolbar_btn(lay, lay.toolbar_x + 1.0, lay.toolbar_y + 10.0) == 0)
+    assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE, lay.toolbar_y + 10.0) == 1)
+    assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE * 2.0 - 0.1, lay.toolbar_y + 10.0) == 1)
+}
+
+@test("SafeTriangle locks submenu during diagonal cursor sweep")
+fn test_safe_triangle_aim_guard() -> void {
+    let mut aim = SubmenuAimState {}
+    aim.open_submenu(0, bounds(300.0, 100.0, 220.0, 200.0), 180.0, 120.0)
+    // Moving diagonally toward submenu keeps it locked
+    assert(aim.is_aiming_at_submenu(250.0, 150.0))
+    assert(!aim.should_switch(1, 250.0, 150.0))
+    // Moving straight down outside triangle switches in 0ms
+    assert(aim.should_switch(2, 180.0, 340.0))
+}
+
+@test("SoneMotion settles strictly to WAIT_INFINITE and snaps in 1 frame under reduce_motion")
+fn test_motion_zero_idle_and_reduce_motion() -> void {
+    let mut m = SoneMotion.new(false, true, false, 0, 24)
+    assert(m.is_at_rest())
+    assert(m.next_wait_ms(100, 0, 0, false) == WAIT_INFINITE_MS)
+
+    // Hiding window auto-pauses metering & clears peaks -> WAIT_INFINITE
+    m.push_peaks(0.8, 0.8, 0.7, 0.7, 0.6, 0.6)
+    assert(!m.is_at_rest())
+    m.set_window_visible(false)
+    assert(!m.metering_enabled)
+    assert(m.is_at_rest())
+    assert(m.next_wait_ms(100, 0, 0, true) == WAIT_INFINITE_MS)
+
+    // Reduced motion snaps in 1 frame and returns false
+    let mut mr = SoneMotion.new(true, false, false, 0, 0)
+    mr.sync_switches(true, true)
+    mr.sync_delays(42, 180)
+    assert(!mr.step(16.0, 200))
+    assert(mr.hfp_switch.thumb_t == 1.0)
+    assert(mr.remote_switch.thumb_t == 1.0)
+    assert(mr.delay_counter_a.is_at_rest())
+    assert(mr.delay_counter_b.is_at_rest())
+    assert(mr.is_at_rest())
+}
+
+@test("CLI argument parser handles demo views, screenshots, switch, dual, serve")
+fn test_cli_arg_parsing() -> void {
+    let a1 = ["sone", "--demo", "--view", "sync", "--screenshot", "out.png", "--width", "1440", "--height", "900"]
+    let p1 = parse_cli_args(a1[0..9])
+    assert(p1.command == "gui")
+    assert(p1.demo)
+    assert(p1.view == "sync")
+    assert(p1.screenshot_path == "out.png")
+    assert(p1.width_px == 1440 && p1.height_px == 900)
+
+    let a2 = ["sone", "--demo", "--popover", "--screenshot", "pop.png"]
+    let p2 = parse_cli_args(a2[0..5])
+    assert(p2.show_popover && p2.demo && p2.screenshot_path == "pop.png")
+
+    let a3 = ["sone", "dual", "--a", "sony", "--b", "airpods", "--offset-ms", "38"]
+    let p3 = parse_cli_args(a3[0..8])
+    assert(p3.command == "dual" && p3.dual_a == "sony" && p3.dual_b == "airpods" && p3.offset_ms == 38.0)
+
+    let a4 = ["sone", "switch", "--mic", "mv7", "--speaker", "monitors"]
+    let p4 = parse_cli_args(a4[0..6])
+    assert(p4.command == "switch" && p4.mic_id == "mv7" && p4.speaker_id == "monitors")
+
+    let a5 = ["sone", "--demo", "list"]
+    let p5 = parse_cli_args(a5[0..3])
+    assert(p5.command == "list" && p5.demo)
+
+    let a6 = ["sone", "--demo", "--onboarding", "--intent", "dual_cinema", "--step", "2"]
+    let p6 = parse_cli_args(a6[0..7])
+    assert(p6.show_onboarding && p6.onboarding_intent == "dual_cinema" && p6.onboarding_step == 1)
+}

@@ -1,0 +1,700 @@
+//! Sone L0 Native Audio PAL FFI Bindings (`src/pal/sone_audio_pal.h`).
+//!
+//! Strictly L0: depends only on `std.*`, `x.pal.sys`, and `x.sone.model.types`.
+//! Zero `String +=` inside loops (`std.fmt.Buf`), zero nested `Vec[Vec[T]]`.
+package x.sone.pal.audio_ffi
+
+import std.bytes.{Bytes}
+import std.collections.{Vec}
+import std.fmt.{Buf, fmt_i64}
+import std.text.{byte_at, byte_len, byte_slice, contains, parse_i64, parse_u64}
+import x.pal.sys.{sb_byte, sb_finish_binary, sb_new}
+import x.sone.model.types.{
+    AppAudioSession, AudioEndpoint, AudioEventRecord, BtHfpStatus, MicBusConfig,
+    MicBusTelemetry, PeakReading, SyncOutputTarget, VirtualBusStatus,
+}
+
+// ---------------------------------------------------------------------------
+// Extern C Declarations (matching src/pal/sone_audio_pal.h 1:1)
+// ---------------------------------------------------------------------------
+
+extern "C" fn sone_pal_init(flags: u32) -> i32
+extern "C" fn sone_pal_shutdown() -> void
+extern "C" fn sone_pal_register_wake_hwnd(hwnd: usize, wm_msg: u32) -> void
+extern "C" fn sone_pal_device_generation() -> u64
+
+extern "C" fn sone_pal_set_default_endpoint(endpoint_id: usize, role_mask: i32) -> i32
+extern "C" fn sone_pal_set_endpoint_volume(endpoint_id: usize, scalar: f32) -> i32
+extern "C" fn sone_pal_set_endpoint_mute(endpoint_id: usize, muted: bool) -> i32
+
+extern "C" fn sone_pal_metering_set_enabled(enabled: bool) -> void
+extern "C" fn sone_pal_metering_is_enabled() -> bool
+
+extern "C" fn sone_pal_bt_hfp_guard_set(enabled: bool, preferred_mic_id: usize) -> i32
+extern "C" fn sone_pal_set_app_volume(pid: u32, scalar: f32, muted: bool) -> i32
+extern "C" fn sone_pal_set_app_routing(pid: u32, flow: i32, endpoint_id: usize) -> i32
+
+extern "C" fn sone_pal_bus_set_tier(tier: i32) -> i32
+extern "C" fn sone_pal_sync_stop() -> void
+extern "C" fn sone_pal_calib_pulse_start(bpm: u32, pulse_gain: f32, target_mask: u32) -> i32
+extern "C" fn sone_pal_calib_pulse_stop() -> void
+extern "C" fn sone_pal_mic_bus_stop() -> void
+
+extern "C" fn sone_pal_hotkey_register(action_id: i32, modifiers: u32, vk: u32) -> i32
+extern "C" fn sone_pal_hotkey_unregister_all() -> void
+extern "C" fn sone_pal_hotkey_poll() -> i32
+extern "C" fn sone_pal_play_chime(kind: i32) -> void
+
+extern "C" fn sone_pal_tray_init(hwnd: usize, tooltip: usize) -> i32
+extern "C" fn sone_pal_tray_update(tooltip: usize, mic_muted: bool, sync_active: bool) -> void
+extern "C" fn sone_pal_tray_remove() -> void
+extern "C" fn sone_pal_tray_poll_action() -> i32
+
+extern "C" fn sone_pal_app_data_dir(out_len: usize) -> usize
+extern "C" fn sone_pal_file_read(path: usize, out_len: usize) -> usize
+extern "C" fn sone_pal_file_write_atomic(path: usize, data: usize, n: usize) -> bool
+extern "C" fn sone_pal_file_exists(path: usize) -> bool
+extern "C" fn sone_pal_monotonic_ns() -> u64
+extern "C" fn sone_pal_unix_now_s() -> i64
+extern "C" fn sone_pal_random_bytes(out_p: usize, n: usize) -> bool
+extern "C" fn sone_pal_free(p: usize) -> void
+
+// Flat UTF-8 TSV / Scaled-Int FFI Bridge
+extern "C" fn sone_ffi_enum_endpoints_tsv(flow_filter: i32, out_len: usize) -> usize
+extern "C" fn sone_ffi_enum_sessions_tsv(out_len: usize) -> usize
+extern "C" fn sone_ffi_bus_probe_tsv(out_len: usize) -> usize
+extern "C" fn sone_ffi_bt_hfp_status_tsv(out_len: usize) -> usize
+extern "C" fn sone_ffi_get_endpoint_peak_i32(
+    endpoint_id: usize,
+    out_l_milli: usize,
+    out_r_milli: usize,
+    out_dbfs_centi: usize,
+) -> i32
+extern "C" fn sone_ffi_sync_start_tsv(tier: i32, source_endpoint_id: usize, targets_tsv: usize) -> i32
+extern "C" fn sone_ffi_sync_update_slot(
+    slot_idx: u32,
+    endpoint_id: usize,
+    enabled: bool,
+    gain_milli: i32,
+    muted: bool,
+    delay_tenth_ms: i32,
+    asrc_enabled: bool,
+) -> i32
+extern "C" fn sone_ffi_sync_stats_tsv(out_running: usize, out_len: usize) -> usize
+extern "C" fn sone_ffi_mic_bus_apply(
+    start_if_stopped: bool,
+    active_source_id: usize,
+    secondary_source_id: usize,
+    secondary_mix_milli: i32,
+    virtual_mic_sink_id: usize,
+    gain_tenth_db: i32,
+    soft_muted: bool,
+    noise_gate_enabled: bool,
+    gate_threshold_tenth_db: i32,
+    gate_attack_ms: i32,
+    gate_release_ms: i32,
+    sidetone_enabled: bool,
+    sidetone_gain_milli: i32,
+    sidetone_output_id: usize,
+) -> i32
+extern "C" fn sone_ffi_mic_bus_stats_tsv(out_len: usize) -> usize
+extern "C" fn sone_ffi_poll_events_tsv(out_len: usize) -> usize
+
+// ---------------------------------------------------------------------------
+// Internal Marshaling & TSV Parsing Helpers
+// ---------------------------------------------------------------------------
+
+@io
+fn take_c_string(p: usize, n: usize) -> String {
+    if p == 0 { return "" }
+    let buf = sb_new()
+    let mut i: usize = 0
+    while i < n {
+        sb_byte(buf, unsafe { ptr_load[u8](builtin.lossy_to[i64](p.wrapping_add(i)), 0) })
+        i = i.wrapping_add(1)
+    }
+    unsafe { sone_pal_free(p) }
+    return sb_finish_binary(buf)
+}
+
+fn cstr_z(s: String) -> String {
+    return s + "\0"
+}
+
+fn split_tabs(line: String) -> Vec[String] {
+    let mut cols: Vec[String] = Vec.new()
+    let n = byte_len(line)
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        if byte_at(line, i) == 9 {
+            cols.push(byte_slice(line, start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    cols.push(byte_slice(line, start, n))
+    return move cols
+}
+
+fn col_str(cols: []String, idx: i64) -> String {
+    if idx < 0 || idx >= cols.len() { return "" }
+    return cols[idx]
+}
+
+fn col_i64(cols: []String, idx: i64, fallback: i64) -> i64 {
+    if idx < 0 || idx >= cols.len() { return fallback }
+    return parse_i64(cols[idx]) ?? fallback
+}
+
+fn col_u64(cols: []String, idx: i64, fallback: u64) -> u64 {
+    if idx < 0 || idx >= cols.len() { return fallback }
+    return parse_u64(cols[idx]) ?? fallback
+}
+
+fn col_bool(cols: []String, idx: i64) -> bool {
+    return col_i64(cols, idx, 0) != 0
+}
+
+fn milli_to_f32(m: i64) -> f32 {
+    return builtin.lossy_to[f32](m) * 0.001
+}
+
+fn tenth_to_f32(t: i64) -> f32 {
+    return builtin.lossy_to[f32](t) * 0.1
+}
+
+fn centi_to_f32(c: i64) -> f32 {
+    return builtin.lossy_to[f32](c) * 0.01
+}
+
+fn f32_to_milli(v: f32) -> i32 {
+    return builtin.lossy_to[i32](v * 1000.0 + (if v >= 0.0 { 0.5 } else { -0.5 }))
+}
+
+fn f32_to_tenth(v: f32) -> i32 {
+    return builtin.lossy_to[i32](v * 10.0 + (if v >= 0.0 { 0.5 } else { -0.5 }))
+}
+
+// ---------------------------------------------------------------------------
+// Public Safe Kova Wrappers
+// ---------------------------------------------------------------------------
+
+@io
+pub fn pal_init(flags: u32) -> i32 {
+    return unsafe { sone_pal_init(flags) }
+}
+
+@io
+pub fn pal_shutdown() -> void {
+    unsafe { sone_pal_shutdown() }
+}
+
+@io
+pub fn pal_register_wake_hwnd(hwnd: usize, wm_msg: u32) -> void {
+    unsafe { sone_pal_register_wake_hwnd(hwnd, wm_msg) }
+}
+
+@io
+pub fn pal_device_generation() -> u64 {
+    return unsafe { sone_pal_device_generation() }
+}
+
+@io
+pub fn pal_enum_endpoints(flow_filter: i32) -> Vec[AudioEndpoint] {
+    let mut out: Vec[AudioEndpoint] = Vec.new()
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_enum_endpoints_tsv(flow_filter, builtin.addr(n[0..1].as_ptr())) }
+    let tsv = take_c_string(p, n[0])
+    let total = byte_len(tsv)
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i <= total {
+        if i == total || byte_at(tsv, i) == 10 {
+            if i > start {
+                let line = byte_slice(tsv, start, i)
+                let cols = split_tabs(line)
+                if cols.len() >= 16 {
+                    let s = cols.as_slice()
+                    out.push(AudioEndpoint {
+                        id: col_str(s, 0),
+                        name: col_str(s, 1),
+                        adapter: col_str(s, 2),
+                        flow: builtin.truncate[i32](col_i64(s, 3, 0)),
+                        state: builtin.truncate[i32](col_i64(s, 4, 1)),
+                        transport: builtin.truncate[i32](col_i64(s, 5, 0)),
+                        is_default_console: col_bool(s, 6),
+                        is_default_multimedia: col_bool(s, 7),
+                        is_default_comms: col_bool(s, 8),
+                        is_bluetooth: col_bool(s, 9),
+                        is_hfp_profile: col_bool(s, 10),
+                        is_virtual_cable: col_bool(s, 11),
+                        volume_scalar: milli_to_f32(col_i64(s, 12, 1000)),
+                        muted: col_bool(s, 13),
+                        sample_rate: builtin.lossy_to[u32](col_u64(s, 14, 48000)),
+                        channels: builtin.lossy_to[u16](col_u64(s, 15, 2)),
+                        peak_l: 0.0,
+                        peak_r: 0.0,
+                        peak_dbfs: -120.0,
+                        is_favorite: false,
+                    })
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return move out
+}
+
+@io
+pub fn pal_set_default_endpoint(endpoint_id: String, role_mask: i32) -> i32 {
+    if endpoint_id == "" || contains(endpoint_id, "\0") { return -1 }
+    let z = cstr_z(endpoint_id)
+    return unsafe { sone_pal_set_default_endpoint(builtin.addr(z.as_bytes().as_ptr()), role_mask) }
+}
+
+@io
+pub fn pal_set_endpoint_volume(endpoint_id: String, scalar: f32) -> i32 {
+    if endpoint_id == "" || contains(endpoint_id, "\0") { return -1 }
+    let z = cstr_z(endpoint_id)
+    return unsafe { sone_pal_set_endpoint_volume(builtin.addr(z.as_bytes().as_ptr()), scalar) }
+}
+
+@io
+pub fn pal_set_endpoint_mute(endpoint_id: String, muted: bool) -> i32 {
+    if endpoint_id == "" || contains(endpoint_id, "\0") { return -1 }
+    let z = cstr_z(endpoint_id)
+    return unsafe { sone_pal_set_endpoint_mute(builtin.addr(z.as_bytes().as_ptr()), muted) }
+}
+
+@io
+pub fn pal_metering_set_enabled(enabled: bool) -> void {
+    unsafe { sone_pal_metering_set_enabled(enabled) }
+}
+
+@io
+pub fn pal_metering_is_enabled() -> bool {
+    return unsafe { sone_pal_metering_is_enabled() }
+}
+
+@io
+pub fn pal_get_endpoint_peak(endpoint_id: String) -> PeakReading {
+    if endpoint_id == "" || contains(endpoint_id, "\0") {
+        return PeakReading {}
+    }
+    let z = cstr_z(endpoint_id)
+    let mut lm: [1]i32 = [0]
+    let mut rm: [1]i32 = [0]
+    let mut db: [1]i32 = [-12000]
+    let rc = unsafe {
+        sone_ffi_get_endpoint_peak_i32(
+            builtin.addr(z.as_bytes().as_ptr()),
+            builtin.addr(lm[0..1].as_ptr()),
+            builtin.addr(rm[0..1].as_ptr()),
+            builtin.addr(db[0..1].as_ptr()),
+        )
+    }
+    if rc != 0 { return PeakReading {} }
+    return PeakReading {
+        peak_l: milli_to_f32(builtin.to[i64](lm[0])),
+        peak_r: milli_to_f32(builtin.to[i64](rm[0])),
+        dbfs: centi_to_f32(builtin.to[i64](db[0])),
+    }
+}
+
+@io
+pub fn pal_bt_hfp_guard_set(enabled: bool, preferred_mic_id: String) -> i32 {
+    if contains(preferred_mic_id, "\0") { return -1 }
+    let z = cstr_z(preferred_mic_id)
+    return unsafe { sone_pal_bt_hfp_guard_set(enabled, builtin.addr(z.as_bytes().as_ptr())) }
+}
+
+@io
+pub fn pal_bt_hfp_guard_status() -> BtHfpStatus {
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_bt_hfp_status_tsv(builtin.addr(n[0..1].as_ptr())) }
+    let line = take_c_string(p, n[0])
+    let cols = split_tabs(line)
+    if cols.len() < 7 { return BtHfpStatus {} }
+    let s = cols.as_slice()
+    return BtHfpStatus {
+        guard_enabled: col_bool(s, 0),
+        bt_a2dp_active: col_bool(s, 1),
+        bt_hfp_detected: col_bool(s, 2),
+        hfp_protected: col_bool(s, 3),
+        bt_device_name: col_str(s, 4),
+        preferred_mic_id: col_str(s, 5),
+        interventions: builtin.lossy_to[u32](col_u64(s, 6, 0)),
+    }
+}
+
+@io
+pub fn pal_enum_app_sessions() -> Vec[AppAudioSession] {
+    let mut out: Vec[AppAudioSession] = Vec.new()
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_enum_sessions_tsv(builtin.addr(n[0..1].as_ptr())) }
+    let tsv = take_c_string(p, n[0])
+    let total = byte_len(tsv)
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i <= total {
+        if i == total || byte_at(tsv, i) == 10 {
+            if i > start {
+                let cols = split_tabs(byte_slice(tsv, start, i))
+                if cols.len() >= 10 {
+                    let s = cols.as_slice()
+                    out.push(AppAudioSession {
+                        pid: builtin.lossy_to[u32](col_u64(s, 0, 0)),
+                        process_name: col_str(s, 1),
+                        display_name: col_str(s, 2),
+                        render_endpoint_id: col_str(s, 3),
+                        capture_endpoint_id: col_str(s, 4),
+                        volume_scalar: milli_to_f32(col_i64(s, 5, 1000)),
+                        muted: col_bool(s, 6),
+                        peak_level: milli_to_f32(col_i64(s, 7, 0)),
+                        is_active: col_bool(s, 8),
+                        is_system_sounds: col_bool(s, 9),
+                    })
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return move out
+}
+
+@io
+pub fn pal_set_app_volume(pid: u32, scalar: f32, muted: bool) -> i32 {
+    return unsafe { sone_pal_set_app_volume(pid, scalar, muted) }
+}
+
+@io
+pub fn pal_set_app_routing(pid: u32, flow: i32, endpoint_id: String) -> i32 {
+    if contains(endpoint_id, "\0") { return -1 }
+    let z = cstr_z(endpoint_id)
+    return unsafe { sone_pal_set_app_routing(pid, flow, builtin.addr(z.as_bytes().as_ptr())) }
+}
+
+@io
+pub fn pal_bus_probe() -> VirtualBusStatus {
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_bus_probe_tsv(builtin.addr(n[0..1].as_ptr())) }
+    let line = take_c_string(p, n[0])
+    let cols = split_tabs(line)
+    if cols.len() < 9 { return VirtualBusStatus {} }
+    let s = cols.as_slice()
+    return VirtualBusStatus {
+        detected_tier: builtin.truncate[i32](col_i64(s, 0, 0)),
+        active_tier: builtin.truncate[i32](col_i64(s, 1, 0)),
+        driver_name: col_str(s, 2),
+        virtual_speaker_id: col_str(s, 3),
+        virtual_mic_id: col_str(s, 4),
+        tier1_available: col_bool(s, 5),
+        tier2_available: col_bool(s, 6),
+        shm_connected: col_bool(s, 7),
+        status_text: col_str(s, 8),
+    }
+}
+
+@io
+pub fn pal_bus_set_tier(tier: i32) -> i32 {
+    return unsafe { sone_pal_bus_set_tier(tier) }
+}
+
+@io
+pub fn pal_sync_start(tier: i32, source_endpoint_id: String, targets: []SyncOutputTarget) -> i32 {
+    if contains(source_endpoint_id, "\0") { return -1 }
+    let mut b = Buf.with_capacity(256)
+    let mut i: i64 = 0
+    while i < targets.len() {
+        let t = targets[i]
+        b.push_str(t.endpoint_id)
+        b.push_str("\t")
+        b.push_str(if t.enabled { "1" } else { "0" })
+        b.push_str("\t")
+        b.push_str(fmt_i64(builtin.to[i64](f32_to_milli(t.gain_scalar))))
+        b.push_str("\t")
+        b.push_str(if t.muted { "1" } else { "0" })
+        b.push_str("\t")
+        b.push_str(fmt_i64(builtin.to[i64](f32_to_tenth(t.delay_ms))))
+        b.push_str("\t")
+        b.push_str(if t.asrc_enabled { "1" } else { "0" })
+        b.push_str("\n")
+        i += 1
+    }
+    let zs = cstr_z(source_endpoint_id)
+    let zt = cstr_z(b.finish())
+    return unsafe {
+        sone_ffi_sync_start_tsv(
+            tier,
+            builtin.addr(zs.as_bytes().as_ptr()),
+            builtin.addr(zt.as_bytes().as_ptr()),
+        )
+    }
+}
+
+@io
+pub fn pal_sync_stop() -> void {
+    unsafe { sone_pal_sync_stop() }
+}
+
+@io
+pub fn pal_sync_update_slot(slot_idx: i64, t: SyncOutputTarget) -> i32 {
+    if slot_idx < 0 || contains(t.endpoint_id, "\0") { return -1 }
+    let ze = cstr_z(t.endpoint_id)
+    return unsafe {
+        sone_ffi_sync_update_slot(
+            builtin.lossy_to[u32](slot_idx),
+            builtin.addr(ze.as_bytes().as_ptr()),
+            t.enabled,
+            f32_to_milli(t.gain_scalar),
+            t.muted,
+            f32_to_tenth(t.delay_ms),
+            t.asrc_enabled,
+        )
+    }
+}
+
+@io
+pub fn pal_sync_get_stats() -> (bool, Vec[SyncOutputTarget]) {
+    let mut out: Vec[SyncOutputTarget] = Vec.new()
+    let mut running: [1]i32 = [0]
+    let mut n: [1]usize = [0]
+    let p = unsafe {
+        sone_ffi_sync_stats_tsv(builtin.addr(running[0..1].as_ptr()), builtin.addr(n[0..1].as_ptr()))
+    }
+    let tsv = take_c_string(p, n[0])
+    let total = byte_len(tsv)
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    let mut slot: i64 = 0
+    while i <= total {
+        if i == total || byte_at(tsv, i) == 10 {
+            if i > start {
+                let cols = split_tabs(byte_slice(tsv, start, i))
+                if cols.len() >= 10 {
+                    let s = cols.as_slice()
+                    out.push(SyncOutputTarget {
+                        slot_idx: slot,
+                        endpoint_id: col_str(s, 0),
+                        label: "",
+                        enabled: col_bool(s, 1),
+                        gain_scalar: 1.0,
+                        muted: false,
+                        delay_ms: tenth_to_f32(col_i64(s, 2, 0)),
+                        asrc_enabled: true,
+                        active: col_bool(s, 1),
+                        measured_drift_ppm: centi_to_f32(col_i64(s, 3, 0)),
+                        asrc_ppm_offset: col_i64(s, 4, 0),
+                        buffer_fill_pct: tenth_to_f32(col_i64(s, 5, 500)),
+                        underruns: col_u64(s, 6, 0),
+                        overruns: col_u64(s, 7, 0),
+                        peak_dbfs: centi_to_f32(col_i64(s, 8, -12000)),
+                        callback_us_p99: builtin.lossy_to[u32](col_u64(s, 9, 0)),
+                    })
+                    slot += 1
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return (running[0] != 0, move out)
+}
+
+@io
+pub fn pal_calib_pulse_start(bpm: u32, pulse_gain: f32, target_mask: u32) -> i32 {
+    return unsafe { sone_pal_calib_pulse_start(bpm, pulse_gain, target_mask) }
+}
+
+@io
+pub fn pal_calib_pulse_stop() -> void {
+    unsafe { sone_pal_calib_pulse_stop() }
+}
+
+@io
+pub fn pal_mic_bus_apply(start_if_stopped: bool, cfg: MicBusConfig) -> i32 {
+    if contains(cfg.active_source_id, "\0") || contains(cfg.secondary_source_id, "\0") ||
+       contains(cfg.virtual_mic_sink_id, "\0") || contains(cfg.sidetone_output_id, "\0") {
+        return -1
+    }
+    let za = cstr_z(cfg.active_source_id)
+    let zb = cstr_z(cfg.secondary_source_id)
+    let zs = cstr_z(cfg.virtual_mic_sink_id)
+    let zt = cstr_z(cfg.sidetone_output_id)
+    return unsafe {
+        sone_ffi_mic_bus_apply(
+            start_if_stopped,
+            builtin.addr(za.as_bytes().as_ptr()),
+            builtin.addr(zb.as_bytes().as_ptr()),
+            f32_to_milli(cfg.secondary_mix_gain),
+            builtin.addr(zs.as_bytes().as_ptr()),
+            f32_to_tenth(cfg.gain_db),
+            cfg.soft_muted,
+            cfg.noise_gate_enabled,
+            f32_to_tenth(cfg.gate_threshold_db),
+            cfg.gate_attack_ms,
+            cfg.gate_release_ms,
+            cfg.sidetone_enabled,
+            f32_to_milli(cfg.sidetone_gain),
+            builtin.addr(zt.as_bytes().as_ptr()),
+        )
+    }
+}
+
+@io
+pub fn pal_mic_bus_stop() -> void {
+    unsafe { sone_pal_mic_bus_stop() }
+}
+
+@io
+pub fn pal_mic_bus_get_stats() -> MicBusTelemetry {
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_mic_bus_stats_tsv(builtin.addr(n[0..1].as_ptr())) }
+    let line = take_c_string(p, n[0])
+    let cols = split_tabs(line)
+    if cols.len() < 8 { return MicBusTelemetry {} }
+    let s = cols.as_slice()
+    return MicBusTelemetry {
+        running: col_bool(s, 0),
+        input_dbfs: centi_to_f32(col_i64(s, 1, -12000)),
+        output_dbfs: centi_to_f32(col_i64(s, 2, -12000)),
+        gate_open: col_bool(s, 3),
+        gate_gain_linear: milli_to_f32(col_i64(s, 4, 1000)),
+        soft_mute_gain: milli_to_f32(col_i64(s, 5, 1000)),
+        hot_swap_count: builtin.lossy_to[u32](col_u64(s, 6, 0)),
+        xruns: col_u64(s, 7, 0),
+    }
+}
+
+@io
+pub fn pal_poll_events() -> Vec[AudioEventRecord] {
+    let mut out: Vec[AudioEventRecord] = Vec.new()
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_ffi_poll_events_tsv(builtin.addr(n[0..1].as_ptr())) }
+    let tsv = take_c_string(p, n[0])
+    let total = byte_len(tsv)
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i <= total {
+        if i == total || byte_at(tsv, i) == 10 {
+            if i > start {
+                let cols = split_tabs(byte_slice(tsv, start, i))
+                if cols.len() >= 3 {
+                    let s = cols.as_slice()
+                    out.push(AudioEventRecord {
+                        kind: builtin.truncate[i32](col_i64(s, 0, 0)),
+                        arg_i32: builtin.truncate[i32](col_i64(s, 1, 0)),
+                        endpoint_id: col_str(s, 2),
+                    })
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return move out
+}
+
+@io
+pub fn pal_hotkey_register(action_id: i32, modifiers: u32, vk: u32) -> i32 {
+    return unsafe { sone_pal_hotkey_register(action_id, modifiers, vk) }
+}
+
+@io
+pub fn pal_hotkey_unregister_all() -> void {
+    unsafe { sone_pal_hotkey_unregister_all() }
+}
+
+@io
+pub fn pal_hotkey_poll() -> i32 {
+    return unsafe { sone_pal_hotkey_poll() }
+}
+
+@io
+pub fn pal_play_chime(kind: i32) -> void {
+    unsafe { sone_pal_play_chime(kind) }
+}
+
+@io
+pub fn pal_tray_init(hwnd: usize, tooltip: String) -> i32 {
+    if contains(tooltip, "\0") { return -1 }
+    let z = cstr_z(tooltip)
+    return unsafe { sone_pal_tray_init(hwnd, builtin.addr(z.as_bytes().as_ptr())) }
+}
+
+@io
+pub fn pal_tray_update(tooltip: String, mic_muted: bool, sync_active: bool) -> void {
+    if contains(tooltip, "\0") { return }
+    let z = cstr_z(tooltip)
+    unsafe { sone_pal_tray_update(builtin.addr(z.as_bytes().as_ptr()), mic_muted, sync_active) }
+}
+
+@io
+pub fn pal_tray_remove() -> void {
+    unsafe { sone_pal_tray_remove() }
+}
+
+@io
+pub fn pal_tray_poll_action() -> i32 {
+    return unsafe { sone_pal_tray_poll_action() }
+}
+
+@io
+pub fn pal_app_data_dir() -> String {
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_pal_app_data_dir(builtin.addr(n[0..1].as_ptr())) }
+    return take_c_string(p, n[0])
+}
+
+@io
+pub fn pal_file_read(path: String) -> Option[String] {
+    if path == "" || contains(path, "\0") { return None }
+    let z = cstr_z(path)
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_pal_file_read(builtin.addr(z.as_bytes().as_ptr()), builtin.addr(n[0..1].as_ptr())) }
+    if p == 0 { return None }
+    return Some(take_c_string(p, n[0]))
+}
+
+@io
+pub fn pal_file_write_atomic(path: String, data: String) -> bool {
+    if path == "" || contains(path, "\0") { return false }
+    let z = cstr_z(path)
+    return unsafe {
+        sone_pal_file_write_atomic(
+            builtin.addr(z.as_bytes().as_ptr()),
+            builtin.addr(data.as_bytes().as_ptr()),
+            builtin.lossy_to[usize](byte_len(data)),
+        )
+    }
+}
+
+@io
+pub fn pal_file_exists(path: String) -> bool {
+    if path == "" || contains(path, "\0") { return false }
+    let z = cstr_z(path)
+    return unsafe { sone_pal_file_exists(builtin.addr(z.as_bytes().as_ptr())) }
+}
+
+@io
+pub fn pal_monotonic_ns() -> u64 {
+    return unsafe { sone_pal_monotonic_ns() }
+}
+
+@io
+pub fn pal_unix_now_s() -> i64 {
+    return unsafe { sone_pal_unix_now_s() }
+}
+
+@io
+pub fn pal_random_bytes(count: i64) -> Bytes {
+    let mut out = Bytes.with_capacity(if count > 0 { count } else { 0 })
+    if count <= 0 { return move out }
+    out.resize(count) catch { return move out }
+    let ok = unsafe { sone_pal_random_bytes(builtin.addr(out.as_mut_ptr()), builtin.lossy_to[usize](count)) }
+    if !ok { out.clear() }
+    return move out
+}

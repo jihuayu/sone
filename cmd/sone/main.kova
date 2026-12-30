@@ -1,0 +1,247 @@
+//! Entrypoint for `sone.exe` — Native Windows Studio Audio Control & Dual-BT Sync.
+//!
+//! Supported commands:
+//!   sone
+//!   sone --demo --view {studio,sync,routing} --screenshot <path> --width 1440 --height 900
+//!   sone --demo --popover --screenshot <path>
+//!   sone --demo --onboarding --screenshot <path>
+//!   sone list
+//!   sone switch --mic <id> --speaker <id>
+//!   sone dual --a <id> --b <id> --offset-ms <n>
+//!   sone driver status
+//!   sone serve --port 8095
+//!   sone --version | --smoke
+package cmd.sone.main
+
+import std.fmt.{fmt_i64, fmt_u64}
+import std.io.{println}
+import std.os.{args}
+import std.text.{byte_at, byte_len}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_DEFAULT_ALL, bus_tier_label, transport_label}
+import x.sone.service.bs_server.{SoneServeConfig, run_sone_server}
+import x.sone.ui.app.{SoneAppConfig, run_sone_app}
+
+pub struct CliParsed {
+    pub command: String = "gui",
+    pub demo: bool = false,
+    pub light_mode: bool = false,
+    pub reduced_motion: bool = false,
+    pub view: String = "studio",
+    pub show_palette: bool = false,
+    pub show_popover: bool = false,
+    pub show_onboarding: bool = false,
+    pub onboarding_intent: String = "dual_cinema",
+    pub onboarding_step: i32 = 0,
+    pub smoke: bool = false,
+    pub auto_exit_ms: u64 = 0,
+    pub screenshot_path: String = "",
+    pub width_px: u32 = 1440,
+    pub height_px: u32 = 900,
+    pub mic_id: String = "",
+    pub speaker_id: String = "",
+    pub dual_a: String = "",
+    pub dual_b: String = "",
+    pub offset_ms: f32 = 0.0,
+    pub serve_port: u16 = 8095,
+}
+
+fn parse_u64_str(s: String, fallback: u64) -> u64 {
+    let n = byte_len(s)
+    if n <= 0 { return fallback }
+    let mut acc: u64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b < 48 || b > 57 { return fallback }
+        acc = acc * 10 + builtin.to[u64](b - 48)
+        i = i + 1
+    }
+    return acc
+}
+
+/// Pure, unit-testable CLI parser.
+pub fn parse_cli_args(argv: []String) -> CliParsed {
+    let mut out = CliParsed {}
+    let mut i: i64 = 1
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--version" || a == "-v" {
+            out.command = "version"
+            return out
+        } else if a == "list" && out.command == "gui" {
+            out.command = "list"
+        } else if a == "switch" && out.command == "gui" {
+            out.command = "switch"
+        } else if a == "dual" && out.command == "gui" {
+            out.command = "dual"
+        } else if a == "driver" && out.command == "gui" {
+            out.command = "driver"
+        } else if a == "serve" && out.command == "gui" {
+            out.command = "serve"
+        } else if a == "--demo" {
+            out.demo = true
+        } else if a == "--light" {
+            out.light_mode = true
+        } else if a == "--reduced-motion" {
+            out.reduced_motion = true
+        } else if a == "--palette" {
+            out.show_palette = true
+        } else if a == "--popover" {
+            out.show_popover = true
+        } else if a == "--onboarding" {
+            out.show_onboarding = true
+        } else if a == "--intent" && i + 1 < argv.len() {
+            i = i + 1
+            out.onboarding_intent = argv[i]
+        } else if a == "--step" && i + 1 < argv.len() {
+            i = i + 1
+            let sv = parse_u64_str(argv[i], 1)
+            out.onboarding_step = if sv >= 2 { 1 } else { 0 }
+        } else if a == "--smoke" {
+            out.smoke = true
+            if out.auto_exit_ms == 0 { out.auto_exit_ms = 350 }
+        } else if a == "--view" && i + 1 < argv.len() {
+            i = i + 1
+            out.view = argv[i]
+        } else if a == "--screenshot" && i + 1 < argv.len() {
+            i = i + 1
+            out.screenshot_path = argv[i]
+        } else if a == "--width" && i + 1 < argv.len() {
+            i = i + 1
+            out.width_px = builtin.truncate[u32](parse_u64_str(argv[i], 1440))
+        } else if a == "--height" && i + 1 < argv.len() {
+            i = i + 1
+            out.height_px = builtin.truncate[u32](parse_u64_str(argv[i], 900))
+        } else if a == "--auto-exit-ms" && i + 1 < argv.len() {
+            i = i + 1
+            out.auto_exit_ms = parse_u64_str(argv[i], 0)
+        } else if a == "--mic" && i + 1 < argv.len() {
+            i = i + 1
+            out.mic_id = argv[i]
+        } else if a == "--speaker" && i + 1 < argv.len() {
+            i = i + 1
+            out.speaker_id = argv[i]
+        } else if a == "--a" && i + 1 < argv.len() {
+            i = i + 1
+            out.dual_a = argv[i]
+        } else if a == "--b" && i + 1 < argv.len() {
+            i = i + 1
+            out.dual_b = argv[i]
+        } else if a == "--offset-ms" && i + 1 < argv.len() {
+            i = i + 1
+            out.offset_ms = builtin.lossy_to[f32](parse_u64_str(argv[i], 0))
+        } else if a == "--port" && i + 1 < argv.len() {
+            i = i + 1
+            let p = parse_u64_str(argv[i], 8095)
+            out.serve_port = builtin.truncate[u16](if p == 0 || p > 65535 { 8095 } else { p })
+        }
+        i = i + 1
+    }
+    return out
+}
+
+@io
+pub fn main() -> void {
+    let argv = args()
+    let cli = parse_cli_args(argv.as_slice())
+    if cli.command == "serve" {
+        let scfg = SoneServeConfig {
+            port: cli.serve_port,
+            demo_mode: cli.demo,
+        }
+        println("Sone Remote listening on http://127.0.0.1:" + fmt_u64(builtin.to[u64](scfg.port)))
+        match run_sone_server(scfg) {
+            Ok(n) => { println("Sone Remote exited requests=" + fmt_u64(builtin.lossy_to[u64](n))) },
+            Err(err) => { println("Sone Remote error: " + err) },
+        }
+        return
+    }
+    if cli.command == "version" {
+        println("Sone v0.1.0 (Native Windows Audio Studio)")
+        return
+    }
+    if cli.command == "list" {
+        let engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+        println("Sone Audio Endpoints:")
+        let mut i: i64 = 0
+        while i < engine.endpoints.len() {
+            let ep = engine.endpoints[i]
+            let flow = if ep.flow == FLOW_RENDER { "OUT" } else if ep.flow == FLOW_CAPTURE { "IN " } else { "ALL" }
+            let def_tag = if ep.is_default_console { " [Default]" } else { "" }
+            println("  " + flow + "  " + ep.name + " (" + transport_label(ep.transport) + ")" + def_tag + "  id=" + ep.id)
+            i = i + 1
+        }
+        return
+    }
+    if cli.command == "driver" {
+        let engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+        println("Sone Virtual Bus Status:")
+        println("  Active tier: " + bus_tier_label(engine.bus.active_tier))
+        println("  Driver: " + engine.bus.driver_name)
+        println("  Tier 1 available: " + (if engine.bus.tier1_available { "yes" } else { "no" }))
+        println("  Tier 2 available: " + (if engine.bus.tier2_available { "yes" } else { "no" }))
+        println("  Status: " + engine.bus.status_text)
+        return
+    }
+    if cli.command == "switch" {
+        let mut engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+        if byte_len(cli.speaker_id) > 0 {
+            match engine.set_default_endpoint(cli.speaker_id, ROLE_DEFAULT_ALL) {
+                Ok(_) => { println("Switched default speaker to " + cli.speaker_id) },
+                Err(e) => { println("Speaker switch failed: " + e) },
+            }
+        }
+        if byte_len(cli.mic_id) > 0 {
+            match engine.set_default_endpoint(cli.mic_id, ROLE_DEFAULT_ALL) {
+                Ok(_) => { println("Switched default mic to " + cli.mic_id) },
+                Err(e) => { println("Mic switch failed: " + e) },
+            }
+        }
+        return
+    }
+    if cli.command == "dual" {
+        let mut engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+        if engine.sync_targets.len() >= 2 {
+            let ta = engine.sync_targets[0]
+            let tb = engine.sync_targets[1]
+            let _ = engine.update_sync_target(0, ta.gain_scalar, ta.muted, 0.0, true)
+            let _ = engine.update_sync_target(1, tb.gain_scalar, tb.muted, cli.offset_ms, true)
+        }
+        match engine.start_sync() {
+            Ok(_) => { println("Sone Dual-BT sync active (offset=" + fmt_i64(builtin.lossy_to[i64](cli.offset_ms)) + "ms)") },
+            Err(e) => { println("Dual-BT sync error: " + e) },
+        }
+        return
+    }
+
+    let app_cfg = SoneAppConfig {
+        title: "Sone — Studio Audio Control",
+        width_px: cli.width_px,
+        height_px: cli.height_px,
+        demo: cli.demo,
+        light_mode: cli.light_mode,
+        reduced_motion: cli.reduced_motion,
+        view: cli.view,
+        show_palette: cli.show_palette,
+        show_popover: cli.show_popover,
+        show_onboarding: cli.show_onboarding,
+        onboarding_intent: cli.onboarding_intent,
+        onboarding_step: cli.onboarding_step,
+        smoke: cli.smoke,
+        auto_exit_ms: cli.auto_exit_ms,
+        screenshot_path: cli.screenshot_path,
+    }
+    let stats = run_sone_app(app_cfg) catch err {
+        println("Sone error: " + err)
+        return
+    }
+    if cli.smoke || cli.auto_exit_ms > 0 || byte_len(cli.screenshot_path) > 0 {
+        println(
+            "Sone ok frames=" + fmt_u64(stats.frames_rendered) +
+            " idle=" + fmt_u64(stats.idle_skips) +
+            " endpoints=" + fmt_i64(stats.endpoint_count) +
+            " screenshot=" + (if stats.screenshot_saved { "saved" } else { "none" }),
+        )
+    }
+}

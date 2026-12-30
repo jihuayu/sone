@@ -1,0 +1,429 @@
+//! Sone L2 Persistent Profile, Hotkey & Favorite-Mic Cycle Store.
+//!
+//! Persists JSON configuration atomically to `%LOCALAPPDATA%\Sone\config.json`
+//! (or any deterministic path in unit tests). Strictly zero nested `Vec[Vec[T]]`
+//! and zero `String +=` inside loops (`std.fmt.Buf`).
+package x.sone.profiles.store
+
+import std.collections.{Vec}
+import std.fmt.{Buf, fmt_i64}
+import std.json.{JsonCursor}
+import std.text.{byte_at, byte_len, byte_slice}
+import x.sone.model.types.{
+    BUS_TIER0_LOOPBACK, HK_CYCLE_MIC, HK_CYCLE_SPEAKER, HK_GLOBAL_MUTE,
+    HK_QUICK_POPOVER, HK_TOGGLE_SYNC, AudioProfile,
+}
+import x.sone.pal.audio_ffi.{pal_app_data_dir, pal_file_read, pal_file_write_atomic}
+
+pub struct HotkeyBinding {
+    pub action_id: i32 = 0,
+    pub label: String = "",
+    pub shortcut: String = "",
+    pub modifiers: u32 = 0,
+    pub vk: u32 = 0,
+}
+
+/// Flat persistent Sone configuration snapshot (no nested Vec).
+pub struct SoneConfigState {
+    pub active_profile_id: String = "dual-bt-cinema",
+    pub preferred_bus_tier: i32 = BUS_TIER0_LOOPBACK,
+    pub lock_decoupled_mic: bool = true,
+    pub bt_hfp_guard: bool = true,
+    pub preferred_mic_id: String = "",
+    pub favorite_mics_tsv: String = "",
+    pub sync_target_a_delay_ms: f32 = 38.0,
+    pub sync_target_b_delay_ms: f32 = 12.0,
+    pub global_mic_muted: bool = false,
+}
+
+pub fn default_config_path() -> String {
+    let dir = pal_app_data_dir()
+    if byte_len(dir) == 0 {
+        return "sone_config.json"
+    }
+    let last = byte_at(dir, byte_len(dir) - 1)
+    if last == 92 || last == 47 {
+        return dir + "Sone\\config.json"
+    }
+    return dir + "\\Sone\\config.json"
+}
+
+pub fn default_hotkeys() -> Vec[HotkeyBinding] {
+    let mut hk: Vec[HotkeyBinding] = Vec.new()
+    // Win32 modifiers: MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4
+    hk.push(HotkeyBinding {
+        action_id: HK_GLOBAL_MUTE,
+        label: "Toggle global mic mute",
+        shortcut: "Ctrl+Shift+M",
+        modifiers: 6,
+        vk: 0x4D, // 'M'
+    })
+    hk.push(HotkeyBinding {
+        action_id: HK_CYCLE_MIC,
+        label: "Cycle favorite microphone",
+        shortcut: "Ctrl+Shift+C",
+        modifiers: 6,
+        vk: 0x43, // 'C'
+    })
+    hk.push(HotkeyBinding {
+        action_id: HK_CYCLE_SPEAKER,
+        label: "Cycle output speaker",
+        shortcut: "Ctrl+Shift+O",
+        modifiers: 6,
+        vk: 0x4F, // 'O'
+    })
+    hk.push(HotkeyBinding {
+        action_id: HK_TOGGLE_SYNC,
+        label: "Toggle Dual-BT sync",
+        shortcut: "Ctrl+Shift+S",
+        modifiers: 6,
+        vk: 0x53, // 'S'
+    })
+    hk.push(HotkeyBinding {
+        action_id: HK_QUICK_POPOVER,
+        label: "Open quick-switch popover",
+        shortcut: "Alt+F1",
+        modifiers: 1,
+        vk: 0x70, // VK_F1
+    })
+    return move hk
+}
+
+/// Built-in quick-switch studio presets tailored for Sone workflows.
+pub fn builtin_profiles() -> Vec[AudioProfile] {
+    let mut out: Vec[AudioProfile] = Vec.new()
+    out.push(AudioProfile {
+        id: "dual-bt-cinema",
+        name: "Dual BT Cinema",
+        description: "Synced Sony WH-1000XM5 + AirPods Pro 2 with calibrated latency offsets.",
+        default_speaker_id: "sone-virt-spk-01",
+        comms_speaker_id: "bt-sony-xm5",
+        default_mic_id: "usb-shure-mv7",
+        comms_mic_id: "usb-shure-mv7",
+        lock_decoupled_mic: true,
+        bt_hfp_guard: true,
+        sync_enabled: true,
+        sync_target_a_id: "bt-sony-xm5",
+        sync_target_a_delay_ms: 38.0,
+        sync_target_b_id: "bt-airpods-pro2",
+        sync_target_b_delay_ms: 12.0,
+        hotkey_label: "Ctrl+1",
+    })
+    out.push(AudioProfile {
+        id: "focus-call",
+        name: "Focus Call",
+        description: "Shure MV7 desk mic locked with noise gate and Bluetooth A2DP stereo protection.",
+        default_speaker_id: "bt-sony-xm5",
+        comms_speaker_id: "bt-sony-xm5",
+        default_mic_id: "usb-shure-mv7",
+        comms_mic_id: "usb-shure-mv7",
+        lock_decoupled_mic: true,
+        bt_hfp_guard: true,
+        sync_enabled: false,
+        sync_target_a_id: "bt-sony-xm5",
+        sync_target_a_delay_ms: 0.0,
+        sync_target_b_id: "",
+        sync_target_b_delay_ms: 0.0,
+        hotkey_label: "Ctrl+2",
+    })
+    out.push(AudioProfile {
+        id: "studio-desk",
+        name: "Studio Desk",
+        description: "Low-latency wired monitors and full-range USB condenser microphone.",
+        default_speaker_id: "spk-desk-monitors",
+        comms_speaker_id: "spk-desk-monitors",
+        default_mic_id: "usb-shure-mv7",
+        comms_mic_id: "usb-elgato-wave3",
+        lock_decoupled_mic: true,
+        bt_hfp_guard: true,
+        sync_enabled: false,
+        sync_target_a_id: "",
+        sync_target_a_delay_ms: 0.0,
+        sync_target_b_id: "",
+        sync_target_b_delay_ms: 0.0,
+        hotkey_label: "Ctrl+3",
+    })
+    out.push(AudioProfile {
+        id: "stream-mic-bus",
+        name: "Stream & Mic Bus",
+        description: "Routes apps through Sone Virtual Mic with backup USB mic ready for hot-swap.",
+        default_speaker_id: "sone-virt-spk-01",
+        comms_speaker_id: "bt-sony-xm5",
+        default_mic_id: "sone-virt-mic-01",
+        comms_mic_id: "sone-virt-mic-01",
+        lock_decoupled_mic: true,
+        bt_hfp_guard: true,
+        sync_enabled: true,
+        sync_target_a_id: "bt-sony-xm5",
+        sync_target_a_delay_ms: 24.0,
+        sync_target_b_id: "spk-desk-monitors",
+        sync_target_b_delay_ms: 0.0,
+        hotkey_label: "Ctrl+4",
+    })
+    return move out
+}
+
+pub fn find_profile_idx(profiles: []AudioProfile, profile_id: String) -> i64 {
+    let n = profiles.len()
+    let mut i: i64 = 0
+    while i < n {
+        if profiles[i].id == profile_id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn push_json_esc(mut b: Buf, s: String) -> void {
+    let n = byte_len(s)
+    let mut i: i64 = 0
+    while i < n {
+        let ch = byte_at(s, i)
+        if ch == 34 {
+            b.push_str("\\\"")
+        } else if ch == 92 {
+            b.push_str("\\\\")
+        } else if ch == 10 {
+            b.push_str("\\n")
+        } else if ch == 13 {
+            b.push_str("\\r")
+        } else if ch == 9 {
+            b.push_str("\\t")
+        } else if ch >= 32 {
+            b.push_str(byte_slice(s, i, i + 1))
+        } else {
+            b.push_str(" ")
+        }
+        i += 1
+    }
+}
+
+fn push_f32_tenth(mut b: Buf, val: f32) -> void {
+    let clamped = if val < 0.0 { 0.0 } else if val > 400.0 { 400.0 } else { val }
+    let tenths = builtin.lossy_to[i64](clamped * 10.0 + 0.5)
+    b.push_str(fmt_i64(tenths / 10))
+    b.push_str(".")
+    b.push_str(fmt_i64(tenths % 10))
+}
+
+fn encode_profile_obj(mut b: Buf, p: AudioProfile) -> void {
+    b.push_str("{\"id\":\"")
+    push_json_esc(mut b, p.id)
+    b.push_str("\",\"name\":\"")
+    push_json_esc(mut b, p.name)
+    b.push_str("\",\"description\":\"")
+    push_json_esc(mut b, p.description)
+    b.push_str("\",\"default_speaker_id\":\"")
+    push_json_esc(mut b, p.default_speaker_id)
+    b.push_str("\",\"comms_speaker_id\":\"")
+    push_json_esc(mut b, p.comms_speaker_id)
+    b.push_str("\",\"default_mic_id\":\"")
+    push_json_esc(mut b, p.default_mic_id)
+    b.push_str("\",\"comms_mic_id\":\"")
+    push_json_esc(mut b, p.comms_mic_id)
+    b.push_str("\",\"lock_decoupled_mic\":")
+    b.push_str(if p.lock_decoupled_mic { "true" } else { "false" })
+    b.push_str(",\"bt_hfp_guard\":")
+    b.push_str(if p.bt_hfp_guard { "true" } else { "false" })
+    b.push_str(",\"sync_enabled\":")
+    b.push_str(if p.sync_enabled { "true" } else { "false" })
+    b.push_str(",\"sync_target_a_id\":\"")
+    push_json_esc(mut b, p.sync_target_a_id)
+    b.push_str("\",\"sync_target_a_delay_ms\":")
+    push_f32_tenth(mut b, p.sync_target_a_delay_ms)
+    b.push_str(",\"sync_target_b_id\":\"")
+    push_json_esc(mut b, p.sync_target_b_id)
+    b.push_str("\",\"sync_target_b_delay_ms\":")
+    push_f32_tenth(mut b, p.sync_target_b_delay_ms)
+    b.push_str(",\"hotkey_label\":\"")
+    push_json_esc(mut b, p.hotkey_label)
+    b.push_str("\"}")
+}
+
+/// Serializes `SoneConfigState` + flat `AudioProfile` list to clean JSON using `std.fmt.Buf`.
+pub fn encode_config_json(cfg: SoneConfigState, profiles: []AudioProfile) -> String {
+    let mut b = Buf.with_capacity(1024 + builtin.lossy_to[usize](profiles.len() * 256))
+    b.push_str("{\"version\":1,\"active_profile_id\":\"")
+    push_json_esc(mut b, cfg.active_profile_id)
+    b.push_str("\",\"preferred_bus_tier\":")
+    b.push_str(fmt_i64(builtin.to[i64](cfg.preferred_bus_tier)))
+    b.push_str(",\"lock_decoupled_mic\":")
+    b.push_str(if cfg.lock_decoupled_mic { "true" } else { "false" })
+    b.push_str(",\"bt_hfp_guard\":")
+    b.push_str(if cfg.bt_hfp_guard { "true" } else { "false" })
+    b.push_str(",\"preferred_mic_id\":\"")
+    push_json_esc(mut b, cfg.preferred_mic_id)
+    b.push_str("\",\"favorite_mics_tsv\":\"")
+    push_json_esc(mut b, cfg.favorite_mics_tsv)
+    b.push_str("\",\"sync_target_a_delay_tenth_ms\":")
+    b.push_str(fmt_i64(builtin.lossy_to[i64](cfg.sync_target_a_delay_ms * 10.0 + 0.5)))
+    b.push_str(",\"sync_target_b_delay_tenth_ms\":")
+    b.push_str(fmt_i64(builtin.lossy_to[i64](cfg.sync_target_b_delay_ms * 10.0 + 0.5)))
+    b.push_str(",\"global_mic_muted\":")
+    b.push_str(if cfg.global_mic_muted { "true" } else { "false" })
+    b.push_str(",\"profiles\":[")
+    let n = profiles.len()
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 { b.push_str(",") }
+        encode_profile_obj(mut b, profiles[i])
+        i += 1
+    }
+    b.push_str("]}\n")
+    return b.finish()
+}
+
+fn read_profile_cursor(c: JsonCursor) -> AudioProfile {
+    let mut p = AudioProfile {}
+    c.expect_object_start() catch { return p }
+    while true {
+        let item = c.next_object_field() catch { break }
+        let key = item ?? { break }
+        if key == "id" {
+            p.id = c.read_string() catch { p.id }
+        } else if key == "name" {
+            p.name = c.read_string() catch { p.name }
+        } else if key == "description" {
+            p.description = c.read_string() catch { p.description }
+        } else if key == "default_speaker_id" {
+            p.default_speaker_id = c.read_string() catch { p.default_speaker_id }
+        } else if key == "comms_speaker_id" {
+            p.comms_speaker_id = c.read_string() catch { p.comms_speaker_id }
+        } else if key == "default_mic_id" {
+            p.default_mic_id = c.read_string() catch { p.default_mic_id }
+        } else if key == "comms_mic_id" {
+            p.comms_mic_id = c.read_string() catch { p.comms_mic_id }
+        } else if key == "lock_decoupled_mic" {
+            p.lock_decoupled_mic = c.read_bool() catch { p.lock_decoupled_mic }
+        } else if key == "bt_hfp_guard" {
+            p.bt_hfp_guard = c.read_bool() catch { p.bt_hfp_guard }
+        } else if key == "sync_enabled" {
+            p.sync_enabled = c.read_bool() catch { p.sync_enabled }
+        } else if key == "sync_target_a_id" {
+            p.sync_target_a_id = c.read_string() catch { p.sync_target_a_id }
+        } else if key == "sync_target_a_delay_ms" {
+            p.sync_target_a_delay_ms = builtin.lossy_to[f32](c.read_f64() catch { 0.0 })
+        } else if key == "sync_target_b_id" {
+            p.sync_target_b_id = c.read_string() catch { p.sync_target_b_id }
+        } else if key == "sync_target_b_delay_ms" {
+            p.sync_target_b_delay_ms = builtin.lossy_to[f32](c.read_f64() catch { 0.0 })
+        } else if key == "hotkey_label" {
+            p.hotkey_label = c.read_string() catch { p.hotkey_label }
+        } else {
+            c.skip_value() catch { break }
+        }
+    }
+    return p
+}
+
+/// Parses config JSON into `(SoneConfigState, Vec[AudioProfile])`.
+/// Falls back cleanly to built-in profiles if the file is empty or has no profiles.
+pub fn decode_config_json(raw: String) -> Result[(SoneConfigState, Vec[AudioProfile]), String] {
+    let mut cfg = SoneConfigState {}
+    let mut profiles: Vec[AudioProfile] = Vec.new()
+    let c = JsonCursor.new(raw)
+    c.expect_object_start() catch {
+        return Err("Invalid config JSON object")
+    }
+    while true {
+        let item = c.next_object_field() catch { break }
+        let key = item ?? { break }
+        if key == "active_profile_id" {
+            cfg.active_profile_id = c.read_string() catch { cfg.active_profile_id }
+        } else if key == "preferred_bus_tier" {
+            cfg.preferred_bus_tier = builtin.truncate[i32](c.read_i64() catch { 0 })
+        } else if key == "lock_decoupled_mic" {
+            cfg.lock_decoupled_mic = c.read_bool() catch { true }
+        } else if key == "bt_hfp_guard" {
+            cfg.bt_hfp_guard = c.read_bool() catch { true }
+        } else if key == "preferred_mic_id" {
+            cfg.preferred_mic_id = c.read_string() catch { "" }
+        } else if key == "favorite_mics_tsv" {
+            cfg.favorite_mics_tsv = c.read_string() catch { "" }
+        } else if key == "sync_target_a_delay_tenth_ms" {
+            let t = c.read_i64() catch { 0 }
+            cfg.sync_target_a_delay_ms = builtin.lossy_to[f32](t) * 0.1
+        } else if key == "sync_target_b_delay_tenth_ms" {
+            let t = c.read_i64() catch { 0 }
+            cfg.sync_target_b_delay_ms = builtin.lossy_to[f32](t) * 0.1
+        } else if key == "global_mic_muted" {
+            cfg.global_mic_muted = c.read_bool() catch { false }
+        } else if key == "profiles" {
+            c.expect_array_start() catch {
+                c.skip_value() catch { break }
+                continue
+            }
+            while true {
+                let has_item = c.next_array_elem() catch { false }
+                if !has_item { break }
+                let prof = read_profile_cursor(c)
+                if byte_len(prof.id) > 0 {
+                    profiles.push(prof)
+                }
+            }
+        } else {
+            c.skip_value() catch { break }
+        }
+    }
+    if profiles.len() == 0 {
+        profiles = builtin_profiles()
+    }
+    return Ok((cfg, move profiles))
+}
+
+/// Joins favorite mic IDs into a tab-separated string (flat representation, no Vec-in-Vec).
+pub fn encode_favorite_mics_tsv(ids: []String) -> String {
+    let mut b = Buf.with_capacity(128)
+    let n = ids.len()
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 { b.push_str("\t") }
+        b.push_str(ids[i])
+        i += 1
+    }
+    return b.finish()
+}
+
+/// Parses a tab-separated favorite mic ID string into a flat `Vec[String]`.
+pub fn decode_favorite_mics_tsv(tsv: String) -> Vec[String] {
+    let mut out: Vec[String] = Vec.new()
+    let n = byte_len(tsv)
+    if n == 0 { return move out }
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i <= n {
+        if i == n || byte_at(tsv, i) == 9 {
+            if i > start {
+                out.push(byte_slice(tsv, start, i))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return move out
+}
+
+/// Atomically writes config JSON to an explicit file path.
+@io
+pub fn save_config_to_path(path: String, cfg: SoneConfigState, profiles: []AudioProfile) -> bool {
+    let data = encode_config_json(cfg, profiles)
+    return pal_file_write_atomic(path, data)
+}
+
+/// Loads config JSON from an explicit file path, or returns defaults on miss/corrupt file.
+@io
+pub fn load_config_from_path(path: String) -> (SoneConfigState, Vec[AudioProfile]) {
+    let raw_opt = pal_file_read(path)
+    match raw_opt {
+        Some(raw) => {
+            match decode_config_json(raw) {
+                Ok(pair) => { return pair },
+                Err(_) => { return (SoneConfigState {}, builtin_profiles()) },
+            }
+        },
+        None => {
+            return (SoneConfigState {}, builtin_profiles())
+        },
+    }
+}

@@ -1,0 +1,516 @@
+//! Sone L4 Studio Theme & Acoustic Signal Tokens (De-AI-ify Craft C101-C108).
+//!
+//! 3-tier surface luminance (no harsh borders) + 3-tier text/icon hierarchy
+//! via `x.ui.shadcn.craft.LumTier`. Saturated color is strictly reserved for
+//! live audio signal, Bluetooth A2DP lock, calibration pulse, and mute/clip.
+package x.sone.ui.theme
+
+import x.ui.{SurfaceRect}
+import x.ui.kit.visual_craft.{snap_hairline_width, snap_rect_px}
+import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
+import x.ui.paint.{Brush, GradientStop, GradientStopList, Paint, Painter, PathBuilder, PathFillRule, RRect, StrokeCap}
+import x.ui.shadcn.components.{bounds}
+import x.ui.shadcn.craft.{LumTier, concentric_radius, lum_active_bg, lum_color, lum_glass_rim, lum_hover_bg}
+import x.ui.shadcn.theme.{ShadcnTheme, alpha_tint}
+
+pub const CARD_RADIUS: f32 = 14.0
+pub const PANEL_RADIUS: f32 = 16.0
+pub const CONTROL_INSET: f32 = 6.0
+pub const PILL_RADIUS: f32 = 999.0
+
+pub struct SoneTheme {
+    pub base: ShadcnTheme,
+    pub is_dark: bool,
+    pub sidebar_bg: u32,
+    pub canvas_bg: u32,
+    pub card_bg: u32,
+    pub card_bg_elevated: u32,
+    pub hairline: u32,
+    pub hairline_top: u32,
+    pub track_bg: u32,
+    pub primary_text: u32,
+    pub icon_text: u32,
+    pub meta_text: u32,
+    pub active_fill: u32,
+    pub hover_fill: u32,
+    pub accent_live: u32,
+    pub accent_bt: u32,
+    pub accent_warn: u32,
+    pub accent_mute: u32,
+}
+
+impl SoneTheme {
+    pub fn from_dark(is_dark: bool) -> SoneTheme {
+        let mut base = ShadcnTheme.from_dark(is_dark)
+        if is_dark {
+            base.sidebar = 0x0b0c10ff
+            base.background = 0x111216ff
+            base.card = 0x17181eff
+            base.popover = 0x15161cf2
+            base.muted = 0x1d1e25ff
+            base.accent = 0x262831ff
+            base.border = 0xffffff10
+            base.border_subtle = 0xffffff09
+            base.input_border = 0xffffff14
+            base.success = 0x10b981ff
+            base.info = 0x38bdf8ff
+            base.warning = 0xf59e0bff
+            base.danger = 0xf43f5eff
+            return SoneTheme {
+                base: base,
+                is_dark: true,
+                sidebar_bg: 0x0b0c10ff,
+                canvas_bg: 0x111216ff,
+                card_bg: 0x17181eff,
+                card_bg_elevated: 0x1c1e26ff,
+                hairline: 0xffffff0f,
+                hairline_top: 0xffffff18,
+                track_bg: 0xffffff14,
+                primary_text: lum_color(base, LumTier.Primary),
+                icon_text: lum_color(base, LumTier.Icon),
+                meta_text: lum_color(base, LumTier.Meta),
+                active_fill: lum_active_bg(base),
+                hover_fill: lum_hover_bg(base),
+                accent_live: 0x10b981ff,
+                accent_bt: 0x38bdf8ff,
+                accent_warn: 0xf59e0bff,
+                accent_mute: 0xf43f5eff,
+            }
+        }
+        base.sidebar = 0xf6f6f8ff
+        base.background = 0xffffffff
+        base.card = 0xfbfbfdff
+        base.popover = 0xfffffff4
+        base.muted = 0xf1f2f5ff
+        base.accent = 0xe8e9eeff
+        base.border = 0x09090b10
+        base.border_subtle = 0x09090b08
+        base.input_border = 0x09090b14
+        base.success = 0x059669ff
+        base.info = 0x0284c7ff
+        base.warning = 0xd97706ff
+        base.danger = 0xe11d48ff
+        return SoneTheme {
+            base: base,
+            is_dark: false,
+            sidebar_bg: 0xf6f6f8ff,
+            canvas_bg: 0xffffffff,
+            card_bg: 0xfbfbfdff,
+            card_bg_elevated: 0xf3f4f7ff,
+            hairline: 0x09090b0e,
+            hairline_top: 0xffffffff,
+            track_bg: 0x09090b12,
+            primary_text: lum_color(base, LumTier.Primary),
+            icon_text: lum_color(base, LumTier.Icon),
+            meta_text: lum_color(base, LumTier.Meta),
+            active_fill: lum_active_bg(base),
+            hover_fill: lum_hover_bg(base),
+            accent_live: 0x059669ff,
+            accent_bt: 0x0284c7ff,
+            accent_warn: 0xd97706ff,
+            accent_mute: 0xe11d48ff,
+        }
+    }
+
+    /// Strict concentric corner radius helper (C101): max(2, outer - inset).
+    pub fn inner_radius(self, outer: f32, inset: f32) -> f32 {
+        let _ = self.is_dark
+        return concentric_radius(outer, inset)
+    }
+
+    /// Subtle outer glass rim replacing harsh opaque gray borders (C106).
+    pub fn glass_rim(self) -> u32 {
+        return lum_glass_rim(self.base)
+    }
+}
+
+/// Color mapping for live dBFS acoustic meters (quiet emerald -> warm amber -> rose clip).
+pub fn dbfs_meter_color(t: SoneTheme, dbfs: f32) -> u32 {
+    if dbfs >= -3.0 { return t.accent_mute }
+    if dbfs >= -12.0 { return t.accent_warn }
+    return t.accent_live
+}
+
+/// Normalize dBFS (-60..0) into [0..1] for calm visual meter scaling.
+pub fn dbfs_to_norm01(dbfs: f32) -> f32 {
+    return clamp01_f32((dbfs + 60.0) / 60.0)
+}
+
+/// Luminance-stepped card surface with faint 1px top specular lip (zero harsh gray box).
+pub fn paint_studio_card(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    radius: f32,
+    elevated: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let rad = max_f32(2.0, min_f32(radius, min_f32(r.w, r.h) * 0.5))
+    let shape = RRect.uniform(r, rad).normalized()
+    let px = snap_hairline_width(0.0, dpi)
+
+    let fill_col = if elevated { t.card_bg_elevated } else { t.card_bg }
+    p.draw_rrect(shape, Paint.fill(fill_col))
+    p.draw_rrect(shape, Paint.stroke_inside(t.hairline, px))
+
+    // Faint top specular edge (light instead of heavy border)
+    let pad = max_f32(4.0, rad * 0.72)
+    if r.w > pad * 2.0 {
+        let sx = r.x + pad * 0.5
+        let sw = r.w - pad
+        let stops = [
+            GradientStop { offset: 0.0, rgba8: 0xffffff00 },
+            GradientStop { offset: 0.5, rgba8: t.hairline_top },
+            GradientStop { offset: 1.0, rgba8: 0xffffff00 },
+        ]
+        p.draw_rect(bounds(sx, r.y + px, sw, px), Paint {
+            brush: Brush.LinearGradient {
+                x0: sx, y0: r.y + px, x1: sx + sw, y1: r.y + px,
+                stops: GradientStopList.from_slice(stops[0..3]),
+            },
+        })
+    }
+}
+
+/// Quiet highlight pill with concentric radius (C101) — zero border noise.
+pub fn paint_concentric_pill(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    outer_r: f32,
+    inset: f32,
+    active: bool,
+    hovered: bool,
+    accent: u32,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let rad = concentric_radius(outer_r, inset)
+    let fill = if active {
+        if accent != 0 { alpha_tint(accent, if t.is_dark { 36 } else { 28 }) } else { t.active_fill }
+    } else if hovered {
+        t.hover_fill
+    } else {
+        0
+    }
+    if fill != 0 {
+        p.draw_rrect(RRect.uniform(r, rad).normalized(), Paint.fill(fill))
+    }
+    if active && accent != 0 {
+        let px = snap_hairline_width(0.0, dpi)
+        p.draw_rrect(RRect.uniform(r, rad).normalized(), Paint.stroke_inside(alpha_tint(accent, if t.is_dark { 96 } else { 88 }), px))
+    }
+}
+
+/// Calm status badge pill reserved for high-signal states (BT A2DP, Live, Muted).
+pub fn paint_signal_dot_pill(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    dot_color: u32,
+    fill_alpha: u8,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let rad = r.h * 0.5
+    p.draw_rrect(RRect.uniform(r, rad), Paint.fill(alpha_tint(dot_color, fill_alpha)))
+    let _ = t
+}
+
+/// Precision horizontal capsule slider with soft specular thumb.
+pub fn paint_capsule_slider(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    ratio01: f32,
+    accent: u32,
+    muted: bool,
+    hovered: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 8.0 || r.h <= 2.0 { return }
+    let val = clamp01_f32(ratio01)
+    let track_h: f32 = min_f32(6.0, max_f32(4.0, r.h * 0.34))
+    let ty = r.y + (r.h - track_h) * 0.5
+    let track_r = snap_rect_px(bounds(r.x, ty, r.w, track_h), dpi)
+    p.draw_rrect(RRect.uniform(track_r, track_h * 0.5), Paint.fill(t.track_bg))
+
+    let fill_col = if muted { alpha_tint(t.meta_text, 140) } else { accent }
+    let fill_w = max_f32(track_h, r.w * val)
+    if val > 0.005 {
+        p.draw_rrect(
+            RRect.uniform(snap_rect_px(bounds(r.x, ty, min_f32(r.w, fill_w), track_h), dpi), track_h * 0.5),
+            Paint.fill(fill_col),
+        )
+    }
+
+    let thumb_r: f32 = if hovered { 7.5 } else { 6.0 }
+    let cx = r.x + thumb_r + (r.w - thumb_r * 2.0) * val
+    let cy = r.y + r.h * 0.5
+    // Soft thumb halo on hover
+    if hovered && !muted {
+        p.draw_circle(cx, cy, thumb_r + 3.5, Paint.fill(alpha_tint(accent, 42)))
+    }
+    p.draw_circle(cx, cy, thumb_r, Paint.fill(if t.is_dark { 0xf4f4f6ff } else { 0xffffffff }))
+    p.draw_circle(cx, cy, thumb_r, Paint.stroke_inside(if t.is_dark { 0x00000044 } else { 0x09090b28 }, snap_hairline_width(0.0, dpi)))
+}
+
+/// Crisp acoustic dBFS stereo peak meter bar (calm emerald -> amber -> rose).
+pub fn paint_stereo_dbfs_meter(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    peak_l: f32,
+    peak_r: f32,
+    muted: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 4.0 || r.h <= 4.0 { return }
+    let gap: f32 = 2.0
+    let bar_h = max_f32(2.0, (r.h - gap) * 0.5)
+    let lv = clamp01_f32(peak_l)
+    let rv = clamp01_f32(peak_r)
+
+    let top_bar = snap_rect_px(bounds(r.x, r.y, r.w, bar_h), dpi)
+    let bot_bar = snap_rect_px(bounds(r.x, r.y + bar_h + gap, r.w, bar_h), dpi)
+    p.draw_rrect(RRect.uniform(top_bar, bar_h * 0.5), Paint.fill(t.track_bg))
+    p.draw_rrect(RRect.uniform(bot_bar, bar_h * 0.5), Paint.fill(t.track_bg))
+
+    if !muted {
+        if lv > 0.01 {
+            let col_l = if lv > 0.88 { t.accent_mute } else if lv > 0.68 { t.accent_warn } else { t.accent_live }
+            let wl = max_f32(bar_h, r.w * lv)
+            p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, r.y, min_f32(r.w, wl), bar_h), dpi), bar_h * 0.5), Paint.fill(col_l))
+        }
+        if rv > 0.01 {
+            let col_r = if rv > 0.88 { t.accent_mute } else if rv > 0.68 { t.accent_warn } else { t.accent_live }
+            let wr = max_f32(bar_h, r.w * rv)
+            p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, r.y + bar_h + gap, min_f32(r.w, wr), bar_h), dpi), bar_h * 0.5), Paint.fill(col_r))
+        }
+    }
+}
+
+/// Pure vector 3-bar Sone acoustic glyph aligned on the optical spine.
+pub fn paint_sone_logo(mut p: Painter, t: SoneTheme, x: f32, cy: f32, size: f32, dpi: f32) -> void {
+    let s = max_f32(12.0, size)
+    let bar_w = max_f32(2.0, s * 0.14)
+    let gap = s * 0.12
+    let h_vals: [4]f32 = [s * 0.40, s * 0.86, s * 0.62, s * 0.34]
+    let total_w = bar_w * 4.0 + gap * 3.0
+    let start_x = x + (s - total_w) * 0.5
+    let mut i: i64 = 0
+    while i < 4 {
+        let bh = h_vals[i]
+        let bx = start_x + builtin.lossy_to[f32](i) * (bar_w + gap)
+        let col = if i == 1 { t.accent_live } else { t.primary_text }
+        p.draw_rrect(
+            RRect.uniform(snap_rect_px(bounds(bx, cy - bh * 0.5, bar_w, bh), dpi), bar_w * 0.5),
+            Paint.fill(col),
+        )
+        i = i + 1
+    }
+}
+
+/// Helper: format linear brightness check (R*299 + G*587 + B*114) / 1000.
+pub fn perceived_luminance(rgba: u32) -> f32 {
+    let r = builtin.lossy_to[f32]((rgba >> 24) & 255)
+    let g = builtin.lossy_to[f32]((rgba >> 16) & 255)
+    let b = builtin.lossy_to[f32]((rgba >> 8) & 255)
+    return (r * 0.299 + g * 0.587 + b * 0.114) / 255.0
+}
+
+/// Studio-grade milled tick-scale slider with soft luminous fill & tactile thumb.
+pub fn paint_milled_slider(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    ratio01: f32,
+    accent: u32,
+    muted: bool,
+    hovered: bool,
+    tick_count: i64,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 12.0 || r.h <= 4.0 { return }
+    let cy = r.y + r.h * 0.5
+    let ticks = if tick_count < 5 { 11 } else { tick_count }
+    let tick_col: u32 = if t.is_dark { 0xffffff18 } else { 0x09090b14 }
+    let mut i: i64 = 0
+    while i < ticks {
+        let frac = builtin.lossy_to[f32](i) / builtin.lossy_to[f32](ticks - 1)
+        let tx = r.x + 2.0 + frac * (r.w - 4.0)
+        let is_major = i == 0 || i == ticks - 1 || i == ticks / 2
+        let th: f32 = if is_major { 6.0 } else { 3.5 }
+        p.draw_rect(bounds(tx - 0.5, cy + 5.0, 1.0, th), Paint.fill(tick_col))
+        i = i + 1
+    }
+    let val = clamp01_f32(ratio01)
+    let track_h: f32 = 5.0
+    let ty = cy - track_h * 0.5
+    p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, ty, r.w, track_h), dpi), track_h * 0.5), Paint.fill(t.track_bg))
+    if val > 0.005 {
+        let fill_col = if muted { alpha_tint(t.meta_text, 140) } else { accent }
+        let fw = min_f32(r.w, max_f32(track_h, r.w * val))
+        if !muted {
+            p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, ty - 2.0, fw, track_h + 4.0), dpi), (track_h + 4.0) * 0.5), Paint.fill(alpha_tint(accent, 30)))
+        }
+        p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, ty, fw, track_h), dpi), track_h * 0.5), Paint.fill(fill_col))
+    }
+    let thumb_r: f32 = if hovered { 7.8 } else { 6.2 }
+    let cx = r.x + thumb_r + (r.w - thumb_r * 2.0) * val
+    if hovered && !muted {
+        p.draw_circle(cx, cy, thumb_r + 4.0, Paint.fill(alpha_tint(accent, 48)))
+    }
+    p.draw_circle(cx, cy, thumb_r, Paint.fill(if t.is_dark { 0xf4f4f6ff } else { 0xffffffff }))
+    p.draw_circle(cx, cy, thumb_r * 0.42, Paint.fill(if muted { t.meta_text } else { accent }))
+}
+
+/// Ballistic peak-hold stereo VU meter (floating peak cap like hardware studio consoles).
+pub fn paint_vu_meter_peak_hold(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    peak_l: f32,
+    peak_r: f32,
+    hold_l: f32,
+    hold_r: f32,
+    muted: bool,
+    dpi: f32,
+) -> void {
+    paint_stereo_dbfs_meter(mut p, t, rect, peak_l, peak_r, muted, dpi)
+    if muted { return }
+    let r = snap_rect_px(rect, dpi)
+    let gap: f32 = 2.0
+    let bar_h = max_f32(2.0, (r.h - gap) * 0.5)
+    let hl = clamp01_f32(hold_l)
+    let hr = clamp01_f32(hold_r)
+    let cap_col: u32 = if t.is_dark { 0xffffffff } else { 0x09090bff }
+    if hl > 0.04 {
+        let cx = r.x + min_f32(r.w - 2.0, r.w * hl)
+        p.draw_rrect(RRect.uniform(bounds(cx, r.y - 0.5, 2.0, bar_h + 1.0), 1.0), Paint.fill(alpha_tint(cap_col, 220)))
+    }
+    if hr > 0.04 {
+        let cx = r.x + min_f32(r.w - 2.0, r.w * hr)
+        p.draw_rrect(RRect.uniform(bounds(cx, r.y + bar_h + gap - 0.5, 2.0, bar_h + 1.0), 1.0), Paint.fill(alpha_tint(cap_col, 220)))
+    }
+}
+
+/// Luminous cubic Bezier acoustic fiber conduit with travelling signal bead.
+pub fn paint_fiber_conduit(
+    mut p: Painter,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    color: u32,
+    pulse_t01: f32,
+    active: bool,
+) -> void {
+    let dx = (x1 - x0) * 0.52
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x0, y0)
+    b.cubic_to(x0 + dx, y0, x1 - dx, y1, x1, y1)
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    let mut glow = Paint.stroke_center(alpha_tint(color, if active { 48 } else { 18 }), 5.5)
+    glow.stroke_cap = StrokeCap.Round
+    p.draw_path(path, glow)
+    let mut core = Paint.stroke_center(alpha_tint(color, if active { 210 } else { 85 }), 1.8)
+    core.stroke_cap = StrokeCap.Round
+    p.draw_path(path, core)
+    if active {
+        let u = clamp01_f32(pulse_t01)
+        let inv = 1.0 - u
+        let cx1 = x0 + dx
+        let cx2 = x1 - dx
+        let px = inv * inv * inv * x0 + 3.0 * inv * inv * u * cx1 + 3.0 * inv * u * u * cx2 + u * u * u * x1
+        let py = inv * inv * inv * y0 + 3.0 * inv * inv * u * y0 + 3.0 * inv * u * u * y1 + u * u * u * y1
+        p.draw_circle(px, py, 5.2, Paint.fill(alpha_tint(color, 72)))
+        p.draw_circle(px, py, 2.4, Paint.fill(0xffffffff))
+    }
+}
+
+/// Pure-vector Dual-Wave Phase Alignment Oscilloscope (cyan A vs amber B -> emerald lock).
+pub fn paint_twin_sine_oscilloscope(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    phase_shift_rad: f32,
+    base_phase: f32,
+    locked: bool,
+) -> void {
+    let r = rect
+    if r.w <= 20.0 || r.h <= 12.0 { return }
+    let cy = r.y + r.h * 0.5
+    let amp = r.h * 0.34
+    p.draw_rect(bounds(r.x, cy - 0.5, r.w, 1.0), Paint.fill(if t.is_dark { 0xffffff12 } else { 0x09090b10 }))
+
+    let steps: i64 = 48
+    let col_a = if locked { t.accent_live } else { t.accent_bt }
+    let col_b = if locked { alpha_tint(t.accent_live, 160) } else { t.accent_warn }
+
+    let mut ba = PathBuilder.create() catch { return }
+    let mut i: i64 = 0
+    while i <= steps {
+        let u = builtin.lossy_to[f32](i) / builtin.lossy_to[f32](steps)
+        let env = (u * 3.14159265).sin()
+        let x = r.x + u * r.w
+        let y = cy - (u * 12.56637 + base_phase).sin() * amp * env
+        if i == 0 { ba.move_to(x, y) } else { ba.line_to(x, y) }
+        i = i + 1
+    }
+    let pa = ba.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(pa, Paint.stroke_center(alpha_tint(col_a, 46), 4.5))
+    p.draw_path(pa, Paint.stroke_center(col_a, 1.7))
+
+    let mut bb = PathBuilder.create() catch { return }
+    let mut j: i64 = 0
+    while j <= steps {
+        let u = builtin.lossy_to[f32](j) / builtin.lossy_to[f32](steps)
+        let env = (u * 3.14159265).sin()
+        let x = r.x + u * r.w
+        let y = cy - (u * 12.56637 + base_phase + phase_shift_rad).sin() * amp * env * 0.90
+        if j == 0 { bb.move_to(x, y) } else { bb.line_to(x, y) }
+        j = j + 1
+    }
+    let pb = bb.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(pb, Paint.stroke_center(alpha_tint(col_b, 42), 4.0))
+    p.draw_path(pb, Paint.stroke_center(col_b, 1.5))
+}
+
+/// Symmetric mirror waveform ribbon for active Virtual Mic Bus strip.
+pub fn paint_mirror_waveform_ribbon(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    phase: f32,
+    color: u32,
+    muted: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 12.0 || r.h <= 6.0 { return }
+    let cy = r.y + r.h * 0.5
+    let bars: i64 = 24
+    let stride = r.w / builtin.lossy_to[f32](bars)
+    let bw = max_f32(1.8, min_f32(3.0, stride * 0.48))
+    let mut i: i64 = 0
+    while i < bars {
+        let u = builtin.lossy_to[f32](i) / builtin.lossy_to[f32](bars - 1)
+        let env = (u * 3.14159265).sin()
+        let osc_s: f32 = (u * 14.0 + phase).sin()
+        let osc_abs: f32 = if osc_s < 0.0 { 0.0 - osc_s } else { osc_s }
+        let amp: f32 = if muted { 0.08 } else { env * (0.35 + 0.65 * osc_abs) }
+        let bh = max_f32(2.0, amp * r.h)
+        let bx = r.x + builtin.lossy_to[f32](i) * stride + (stride - bw) * 0.5
+        let col = if muted { alpha_tint(t.meta_text, 100) } else { alpha_tint(color, builtin.lossy_to[u8](135.0 + env * 120.0)) }
+        p.draw_rrect(RRect.uniform(snap_rect_px(bounds(bx, cy - bh * 0.5, bw, bh), dpi), bw * 0.5), Paint.fill(col))
+        i = i + 1
+    }
+}

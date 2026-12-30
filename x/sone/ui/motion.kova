@@ -1,0 +1,283 @@
+//! Sone L4 Zero-Idle-CPU Motion & Metering Physics.
+//!
+//! Guarantees:
+//!   - Every spring settles strictly to `at_rest = true` -> host sleeps in `WAIT_INFINITE_MS`.
+//!   - Live dBFS metering & InlineWaveState auto-pause when window is minimized/hidden.
+//!   - `reduce_motion == true` snaps every spring in 1 frame and returns `false`.
+package x.sone.ui.motion
+
+import x.ui.math_util.{abs_f32, clamp01_f32, is_finite_f32, max_f32, min_f32}
+import x.ui.motion.spring.{ReducedMotion, SpringSpec}
+import x.ui.shadcn.sidebar_widgets.{InlineWaveState, RollingCounter, SidebarSwitchState}
+
+pub const WAIT_INFINITE_MS: u32 = 0xffffffff
+pub const MAX_DT_MS: f32 = 50.0
+pub const TOAST_TTL_MS: u64 = 2600
+
+pub const TOAST_INFO: u32 = 0
+pub const TOAST_SUCCESS: u32 = 1
+pub const TOAST_WARNING: u32 = 2
+pub const TOAST_DANGER: u32 = 3
+
+fn nav_spring() -> SpringSpec {
+    return SpringSpec { mass: 1.0, stiffness: 360.0, damping: 32.0, rest_displacement: 0.2, rest_velocity: 0.5 }
+}
+
+pub struct SoneMotion {
+    pub reduce_motion: bool = false,
+    pub window_visible: bool = true,
+    pub metering_enabled: bool = true,
+
+    // Strictly <= 3 sidebar micro-widgets (C108)
+    pub output_wave: InlineWaveState = InlineWaveState {},
+    pub hfp_switch: SidebarSwitchState = SidebarSwitchState {},
+    pub remote_switch: SidebarSwitchState = SidebarSwitchState {},
+
+    // Mechanical odometer ms readouts for Dual-BT Sync (Listener A & B)
+    pub delay_counter_a: RollingCounter = RollingCounter {},
+    pub delay_counter_b: RollingCounter = RollingCounter {},
+
+    // Spring-gliding active sidebar indicator
+    pub nav_pill_init: bool = false,
+    pub nav_pill_y: f32 = 0.0,
+    pub nav_pill_target_y: f32 = 0.0,
+    pub nav_pill_vel: f32 = 0.0,
+
+    // Live peak meter ballistic decay (auto-settles to 0.0 when silent/paused)
+    pub meter_a_l: f32 = 0.0,
+    pub meter_a_r: f32 = 0.0,
+    pub meter_b_l: f32 = 0.0,
+    pub meter_b_r: f32 = 0.0,
+    pub mic_in_peak: f32 = 0.0,
+    pub mic_out_peak: f32 = 0.0,
+
+    // Interactive pulse calibration phase (active ONLY while calib_running)
+    pub calib_active: bool = false,
+    pub calib_bpm: u32 = 90,
+    pub calib_phase: f32 = 0.0,
+
+    // Quiet sidebar-anchored bottom toast
+    pub toast_text: String = "",
+    pub toast_kind: u32 = TOAST_INFO,
+    pub toast_expire_ms: u64 = 0,
+}
+
+impl SoneMotion {
+    pub fn new(reduce_motion: bool, hfp_on: bool, remote_on: bool, delay_a_ms: i64, delay_b_ms: i64) -> SoneMotion {
+        return SoneMotion {
+            reduce_motion: reduce_motion,
+            window_visible: true,
+            metering_enabled: true,
+            output_wave: InlineWaveState {},
+            hfp_switch: SidebarSwitchState.new(hfp_on),
+            remote_switch: SidebarSwitchState.new(remote_on),
+            delay_counter_a: RollingCounter.new(delay_a_ms),
+            delay_counter_b: RollingCounter.new(delay_b_ms),
+        }
+    }
+
+    pub fn set_reduce_motion(mut self, enabled: bool) -> void {
+        self.reduce_motion = enabled
+        if enabled {
+            self.nav_pill_y = self.nav_pill_target_y
+            self.nav_pill_vel = 0.0
+            let _ = self.output_wave.step(0.0, true)
+            let _ = self.hfp_switch.step(0.0, true)
+            let _ = self.remote_switch.step(0.0, true)
+            let _ = self.delay_counter_a.step(0.0, true)
+            let _ = self.delay_counter_b.step(0.0, true)
+        }
+    }
+
+    /// Auto-pause live metering & waveform motion when minimized or hidden to tray.
+    pub fn set_window_visible(mut self, visible: bool) -> void {
+        self.window_visible = visible
+        if !visible {
+            self.metering_enabled = false
+            self.output_wave.set_active(false, true)
+            self.meter_a_l = 0.0
+            self.meter_a_r = 0.0
+            self.meter_b_l = 0.0
+            self.meter_b_r = 0.0
+            self.mic_in_peak = 0.0
+            self.mic_out_peak = 0.0
+        } else {
+            self.metering_enabled = true
+        }
+    }
+
+    pub fn retarget_nav(mut self, target_y: f32, snap: bool) -> void {
+        self.nav_pill_target_y = target_y
+        if !self.nav_pill_init || snap || self.reduce_motion {
+            self.nav_pill_y = target_y
+            self.nav_pill_vel = 0.0
+            self.nav_pill_init = true
+        }
+    }
+
+    pub fn push_toast(mut self, kind: u32, msg: String, now_ms: u64) -> void {
+        self.toast_kind = kind
+        self.toast_text = msg
+        self.toast_expire_ms = now_ms + TOAST_TTL_MS
+    }
+
+    pub fn sync_switches(mut self, hfp_on: bool, remote_on: bool) -> void {
+        self.hfp_switch.set_checked(hfp_on, self.reduce_motion)
+        self.remote_switch.set_checked(remote_on, self.reduce_motion)
+    }
+
+    pub fn sync_delays(mut self, delay_a_ms: i64, delay_b_ms: i64) -> void {
+        self.delay_counter_a.set_value(delay_a_ms, self.reduce_motion)
+        self.delay_counter_b.set_value(delay_b_ms, self.reduce_motion)
+    }
+
+    pub fn set_audio_active(mut self, active: bool) -> void {
+        let show = active && self.window_visible && self.metering_enabled && !self.reduce_motion
+        self.output_wave.set_active(show, self.reduce_motion)
+    }
+
+    pub fn seed_demo_wave(mut self) -> void {
+        let bars: [16]f32 = [0.28, 0.45, 0.72, 0.56, 0.88, 0.64, 0.92, 0.58, 0.44, 0.78, 0.62, 0.36, 0.52, 0.68, 0.42, 0.25]
+        self.output_wave.set_bars(bars[0..16])
+        self.output_wave.morph = 1.0
+        self.output_wave.phase = 0.7
+    }
+
+    /// Update peak targets; decays smoothly on step() when values fall.
+    pub fn push_peaks(mut self, al: f32, ar: f32, bl: f32, br: f32, mic_in: f32, mic_out: f32) -> void {
+        if !self.window_visible || !self.metering_enabled { return }
+        self.meter_a_l = max_f32(self.meter_a_l, clamp01_f32(al))
+        self.meter_a_r = max_f32(self.meter_a_r, clamp01_f32(ar))
+        self.meter_b_l = max_f32(self.meter_b_l, clamp01_f32(bl))
+        self.meter_b_r = max_f32(self.meter_b_r, clamp01_f32(br))
+        self.mic_in_peak = max_f32(self.mic_in_peak, clamp01_f32(mic_in))
+        self.mic_out_peak = max_f32(self.mic_out_peak, clamp01_f32(mic_out))
+    }
+
+    /// Advance all springs by `dt_ms`. Returns `true` ONLY while visually animating.
+    pub fn step(mut self, dt_ms_raw: f32, now_ms: u64) -> bool {
+        let dt_ms: f32 = if is_finite_f32(dt_ms_raw) && dt_ms_raw > 0.0 {
+            min_f32(dt_ms_raw, MAX_DT_MS)
+        } else {
+            0.0
+        }
+        let mut animating = false
+
+        // Expire toast cleanly
+        if self.toast_expire_ms > 0 && now_ms >= self.toast_expire_ms {
+            self.toast_text = ""
+            self.toast_expire_ms = 0
+            animating = true
+        }
+
+        // Reduced motion: snap all springs in 1 frame
+        if self.reduce_motion {
+            self.nav_pill_y = self.nav_pill_target_y
+            self.nav_pill_vel = 0.0
+            let _ = self.output_wave.step(dt_ms, true)
+            let _ = self.hfp_switch.step(dt_ms, true)
+            let _ = self.remote_switch.step(dt_ms, true)
+            let _ = self.delay_counter_a.step(dt_ms, true)
+            let _ = self.delay_counter_b.step(dt_ms, true)
+            self.calib_phase = if self.calib_active { 0.0 } else { 0.0 }
+            return false
+        }
+
+        // Nav indicator spring
+        if self.nav_pill_init && (abs_f32(self.nav_pill_y - self.nav_pill_target_y) > 0.2 || abs_f32(self.nav_pill_vel) > 0.5) {
+            let s = nav_spring().step_state(
+                builtin.to[f64](self.nav_pill_y),
+                builtin.to[f64](self.nav_pill_vel),
+                builtin.to[f64](self.nav_pill_target_y),
+                builtin.to[f64](dt_ms) * 0.001,
+                ReducedMotion.Animate,
+            )
+            if s.at_rest {
+                self.nav_pill_y = self.nav_pill_target_y
+                self.nav_pill_vel = 0.0
+            } else {
+                self.nav_pill_y = builtin.lossy_to[f32](s.value)
+                self.nav_pill_vel = builtin.lossy_to[f32](s.velocity)
+                animating = true
+            }
+        }
+
+        if self.hfp_switch.step(dt_ms, false) { animating = true }
+        if self.remote_switch.step(dt_ms, false) { animating = true }
+        if self.delay_counter_a.step(dt_ms, false) { animating = true }
+        if self.delay_counter_b.step(dt_ms, false) { animating = true }
+
+        // Waveform & peak decay only animate when window is visible
+        if self.window_visible && self.metering_enabled {
+            if self.output_wave.step(dt_ms, false) { animating = true }
+            let decay = dt_ms * 0.0016
+            if decay > 0.0 {
+                if self.meter_a_l > 0.004 { self.meter_a_l = max_f32(0.0, self.meter_a_l - decay); animating = true } else { self.meter_a_l = 0.0 }
+                if self.meter_a_r > 0.004 { self.meter_a_r = max_f32(0.0, self.meter_a_r - decay); animating = true } else { self.meter_a_r = 0.0 }
+                if self.meter_b_l > 0.004 { self.meter_b_l = max_f32(0.0, self.meter_b_l - decay); animating = true } else { self.meter_b_l = 0.0 }
+                if self.meter_b_r > 0.004 { self.meter_b_r = max_f32(0.0, self.meter_b_r - decay); animating = true } else { self.meter_b_r = 0.0 }
+                if self.mic_in_peak > 0.004 { self.mic_in_peak = max_f32(0.0, self.mic_in_peak - decay); animating = true } else { self.mic_in_peak = 0.0 }
+                if self.mic_out_peak > 0.004 { self.mic_out_peak = max_f32(0.0, self.mic_out_peak - decay); animating = true } else { self.mic_out_peak = 0.0 }
+            }
+        }
+
+        // Calibration beat pulse phase
+        if self.calib_active {
+            let bpm = max_f32(40.0, builtin.lossy_to[f32](self.calib_bpm))
+            self.calib_phase = self.calib_phase + (dt_ms * 0.001) * (bpm / 60.0)
+            if self.calib_phase >= 1.0 { self.calib_phase = self.calib_phase - 1.0 }
+            animating = true
+        }
+
+        return animating
+    }
+
+    /// True ONLY when every spring, meter, wave, and pulse is settled -> 0% idle CPU.
+    pub fn is_at_rest(self) -> bool {
+        if self.calib_active { return false }
+        if !self.hfp_switch.is_at_rest() { return false }
+        if !self.remote_switch.is_at_rest() { return false }
+        if !self.delay_counter_a.is_at_rest() { return false }
+        if !self.delay_counter_b.is_at_rest() { return false }
+        if self.nav_pill_init && (abs_f32(self.nav_pill_y - self.nav_pill_target_y) > 0.2 || abs_f32(self.nav_pill_vel) > 0.5) {
+            return false
+        }
+        if self.window_visible && self.metering_enabled {
+            if !self.output_wave.is_at_rest() { return false }
+            if self.meter_a_l > 0.004 || self.meter_a_r > 0.004 || self.meter_b_l > 0.004 || self.meter_b_r > 0.004 {
+                return false
+            }
+            if self.mic_in_peak > 0.004 || self.mic_out_peak > 0.004 { return false }
+        }
+        return true
+    }
+
+    /// Exact event-loop sleep deadline for `wait_events`. Returns `WAIT_INFINITE_MS` at rest!
+    pub fn next_wait_ms(self, now_ms: u64, tooltip_dl_ms: u64, exit_dl_ms: u64, meter_active: bool) -> u32 {
+        if !self.is_at_rest() {
+            return 16
+        }
+        let mut best_dl: u64 = 0
+        if self.toast_expire_ms > 0 {
+            best_dl = self.toast_expire_ms
+        }
+        if tooltip_dl_ms > 0 && (best_dl == 0 || tooltip_dl_ms < best_dl) {
+            best_dl = tooltip_dl_ms
+        }
+        if exit_dl_ms > 0 && (best_dl == 0 || exit_dl_ms < best_dl) {
+            best_dl = exit_dl_ms
+        }
+        if meter_active && self.window_visible && self.metering_enabled {
+            let meter_dl = now_ms + 50
+            if best_dl == 0 || meter_dl < best_dl { best_dl = meter_dl }
+        }
+        if best_dl == 0 {
+            return WAIT_INFINITE_MS
+        }
+        if best_dl <= now_ms {
+            return 0
+        }
+        let rem = best_dl - now_ms
+        return if rem > 60000 { 60000 } else { builtin.lossy_to[u32](rem) }
+    }
+}

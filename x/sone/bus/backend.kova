@@ -1,0 +1,217 @@
+//! Sone L1 3-Tier Virtual Bus Backend Abstraction.
+//!
+//! Orchestrates audio loopback / virtual device selection across:
+//!   - Tier 0: Zero-Driver WASAPI Process Loopback (always available)
+//!   - Tier 1: Auto-detected signed Virtual-Audio-Driver / VB-CABLE / SysVAD
+//!   - Tier 2: Sone VAD native WaveRT shared-memory driver
+//!
+//! Strictly L1: imports only `std.*`, `x.sone.model.types`, and `x.sone.pal.audio_ffi`.
+package x.sone.bus.backend
+
+import std.text.{byte_len, contains, to_lower}
+import x.sone.model.types.{
+    BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD,
+    FLOW_CAPTURE, FLOW_RENDER, TRANSPORT_VIRTUAL_SONE,
+    TRANSPORT_VIRTUAL_SYSVAD, TRANSPORT_VIRTUAL_VBCABLE,
+    AudioEndpoint, VirtualBusStatus, bus_tier_label,
+}
+import x.sone.pal.audio_ffi.{pal_bus_probe, pal_bus_set_tier}
+
+pub const VIRTUAL_SPEAKER_NAME: String = "Sone Virtual Speaker"
+pub const VIRTUAL_MIC_NAME: String = "Sone Virtual Mic"
+
+fn is_tier1_name(name: String, adapter: String) -> bool {
+    let low_n = to_lower(name)
+    let low_a = to_lower(adapter)
+    if contains(low_n, "sone virtual") || contains(low_a, "sone virtual") { return true }
+    if contains(low_n, "vb-cable") || contains(low_a, "vb-audio") { return true }
+    if contains(low_n, "cable input") || contains(low_n, "cable output") { return true }
+    if contains(low_n, "virtual-audio-driver") || contains(low_a, "virtual-audio-driver") { return true }
+    if contains(low_n, "sysvad") || contains(low_a, "sysvad") { return true }
+    return false
+}
+
+fn is_tier2_endpoint(ep: AudioEndpoint) -> bool {
+    if ep.transport == TRANSPORT_VIRTUAL_SONE { return true }
+    let low_n = to_lower(ep.name)
+    let low_a = to_lower(ep.adapter)
+    return contains(low_n, "sone vad") || contains(low_a, "sone vad") ||
+           contains(low_n, "sone wavert") || contains(low_a, "sone wavert")
+}
+
+fn is_tier1_endpoint(ep: AudioEndpoint) -> bool {
+    if ep.transport == TRANSPORT_VIRTUAL_VBCABLE || ep.transport == TRANSPORT_VIRTUAL_SYSVAD {
+        return true
+    }
+    if ep.is_virtual_cable && ep.transport != TRANSPORT_VIRTUAL_SONE {
+        return true
+    }
+    return is_tier1_name(ep.name, ep.adapter)
+}
+
+/// Pure inspection of discovered endpoints into a normalized `VirtualBusStatus`.
+/// Safe to call in headless tests and `--demo` mode without touching COM/drivers.
+pub fn probe_from_endpoints(endpoints: []AudioEndpoint, base: VirtualBusStatus) -> VirtualBusStatus {
+    let mut out = base
+    let mut tier1_spk = ""
+    let mut tier1_mic = ""
+    let mut tier2_spk = ""
+    let mut tier2_mic = ""
+
+    let n = endpoints.len()
+    let mut i: i64 = 0
+    while i < n {
+        let ep = endpoints[i]
+        if is_tier2_endpoint(ep) {
+            if ep.flow == FLOW_RENDER && byte_len(tier2_spk) == 0 {
+                tier2_spk = ep.id
+            } else if ep.flow == FLOW_CAPTURE && byte_len(tier2_mic) == 0 {
+                tier2_mic = ep.id
+            }
+        } else if is_tier1_endpoint(ep) {
+            if ep.flow == FLOW_RENDER && byte_len(tier1_spk) == 0 {
+                tier1_spk = ep.id
+            } else if ep.flow == FLOW_CAPTURE && byte_len(tier1_mic) == 0 {
+                tier1_mic = ep.id
+            }
+        }
+        i += 1
+    }
+
+    if byte_len(tier2_spk) > 0 || byte_len(tier2_mic) > 0 {
+        out.tier2_available = true
+    }
+    if byte_len(tier1_spk) > 0 || byte_len(tier1_mic) > 0 {
+        out.tier1_available = true
+    }
+
+    if out.tier2_available {
+        out.detected_tier = BUS_TIER2_SONE_VAD
+        if byte_len(tier2_spk) > 0 { out.virtual_speaker_id = tier2_spk }
+        if byte_len(tier2_mic) > 0 { out.virtual_mic_id = tier2_mic }
+    } else if out.tier1_available {
+        out.detected_tier = BUS_TIER1_SIGNED_CABLE
+        if byte_len(tier1_spk) > 0 { out.virtual_speaker_id = tier1_spk }
+        if byte_len(tier1_mic) > 0 { out.virtual_mic_id = tier1_mic }
+    } else {
+        out.detected_tier = BUS_TIER0_LOOPBACK
+    }
+
+    // Clamp active tier to an actually available tier (graceful fallback to Tier 0).
+    if out.active_tier == BUS_TIER2_SONE_VAD && !out.tier2_available {
+        out.active_tier = if out.tier1_available { BUS_TIER1_SIGNED_CABLE } else { BUS_TIER0_LOOPBACK }
+    } else if out.active_tier == BUS_TIER1_SIGNED_CABLE && !out.tier1_available {
+        out.active_tier = BUS_TIER0_LOOPBACK
+    } else if out.active_tier < BUS_TIER0_LOOPBACK || out.active_tier > BUS_TIER2_SONE_VAD {
+        out.active_tier = out.detected_tier
+    }
+
+    out.driver_name = tier_driver_name(out.active_tier)
+    out.status_text = tier_status_text(out)
+    return out
+}
+
+/// Probes the live PAL virtual audio bus and merges endpoint discovery.
+@io
+pub fn probe_live_bus(endpoints: []AudioEndpoint) -> VirtualBusStatus {
+    let pal_status = pal_bus_probe()
+    return probe_from_endpoints(endpoints, pal_status)
+}
+
+/// Returns human-readable active driver label for a bus tier.
+pub fn tier_driver_name(tier: i32) -> String {
+    return match tier {
+        0 => "WASAPI Process Loopback (Tier 0)",
+        1 => "Signed Virtual Cable -> Sone Virtual Bus (Tier 1)",
+        2 => "Sone VAD WaveRT SHM (Tier 2)",
+        _ => "WASAPI Process Loopback (Tier 0)",
+    }
+}
+
+/// Returns calm status summary for the current `VirtualBusStatus`.
+pub fn tier_status_text(status: VirtualBusStatus) -> String {
+    if status.active_tier == BUS_TIER2_SONE_VAD {
+        if status.shm_connected {
+            return "Active · Sone WaveRT SHM Connected"
+        }
+        return "Ready · Sone VAD Driver Detected"
+    }
+    if status.active_tier == BUS_TIER1_SIGNED_CABLE {
+        return "Active · Mapped as Sone Virtual Speaker & Mic"
+    }
+    return "Ready · Zero-Driver Process Loopback"
+}
+
+/// Checks if `requested_tier` can be activated given the current `VirtualBusStatus`.
+pub fn is_tier_available(status: VirtualBusStatus, requested_tier: i32) -> bool {
+    return match requested_tier {
+        0 => true,
+        1 => status.tier1_available,
+        2 => status.tier2_available,
+        _ => false,
+    }
+}
+
+/// Returns the best fallback tier when `requested_tier` is unavailable.
+pub fn fallback_tier(status: VirtualBusStatus, requested_tier: i32) -> i32 {
+    if is_tier_available(status, requested_tier) {
+        return requested_tier
+    }
+    if requested_tier == BUS_TIER2_SONE_VAD && status.tier1_available {
+        return BUS_TIER1_SIGNED_CABLE
+    }
+    return BUS_TIER0_LOOPBACK
+}
+
+/// Switches the active virtual bus tier with policy validation.
+/// In live mode (`demo_mode == false`), also notifies the native PAL.
+@io
+pub fn switch_bus_tier(
+    current: VirtualBusStatus,
+    requested_tier: i32,
+    demo_mode: bool,
+) -> Result[VirtualBusStatus, String] {
+    if requested_tier < BUS_TIER0_LOOPBACK || requested_tier > BUS_TIER2_SONE_VAD {
+        return Err("Invalid virtual bus tier")
+    }
+    if !is_tier_available(current, requested_tier) {
+        return Err(bus_tier_label(requested_tier) + " is not installed; staying on " + bus_tier_label(current.active_tier))
+    }
+    if !demo_mode {
+        let rc = pal_bus_set_tier(requested_tier)
+        if rc != 0 {
+            return Err("Audio backend rejected tier switch (code " + (if rc < 0 { "err" } else { "busy" }) + ")")
+        }
+    }
+    let mut next = current
+    next.active_tier = requested_tier
+    next.driver_name = tier_driver_name(requested_tier)
+    next.shm_connected = if requested_tier == BUS_TIER2_SONE_VAD { true } else { false }
+    next.status_text = tier_status_text(next)
+    return Ok(next)
+}
+
+/// Concise installation/readiness guidance shown when a user clicks an unavailable tier.
+pub fn tier_install_guidance(tier: i32) -> String {
+    return match tier {
+        0 => "Tier 0 works immediately with zero drivers using Windows WASAPI Process Loopback.",
+        1 => "Install a signed virtual audio cable (VB-CABLE or Virtual-Audio-Driver) to enable Sone Virtual Speaker and Sone Virtual Mic.",
+        2 => "Sone VAD WaveRT driver is optional for lowest-latency SHM audio. Enable Windows test signing or wait for WHQL release.",
+        _ => "Use Tier 0 Zero-Driver Loopback for instant setup.",
+    }
+}
+
+/// Builds a realistic demo `VirtualBusStatus` showcasing Tier 1 ready with Tier 0/1 switching.
+pub fn demo_bus_status() -> VirtualBusStatus {
+    return VirtualBusStatus {
+        detected_tier: BUS_TIER1_SIGNED_CABLE,
+        active_tier: BUS_TIER1_SIGNED_CABLE,
+        driver_name: tier_driver_name(BUS_TIER1_SIGNED_CABLE),
+        virtual_speaker_id: "sone-virt-spk-01",
+        virtual_mic_id: "sone-virt-mic-01",
+        tier1_available: true,
+        tier2_available: false,
+        shm_connected: false,
+        status_text: "Active · Mapped as Sone Virtual Speaker & Mic",
+    }
+}

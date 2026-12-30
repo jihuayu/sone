@@ -1,0 +1,35 @@
+//! Sone package layout & native build graph (`kova build --release`, zero CMake).
+//!
+//! Outputs:
+//! - `kova-out/lib/`: `sone_audio_pal.lib`, `sone_render_pal.lib`
+//! - `kova-out/bin/`: `sone.exe` (0 external DLLs, static window shell + C11 audio PAL)
+
+import std.build.{Build}
+
+Mod {
+    name: "sone",
+    fingerprint: 0x504e45007a19c341,
+    version: "0.1.0",
+    kova: "0.5.0",
+    capabilities: [.proc, .ffi, .unsafe],
+}
+
+pub fn build(mut b: Build) -> void {
+    let target = b.standard_target()
+    let all = b.step("all", "Build Sone native audio PAL and desktop executable")
+
+    if target.os == .windows {
+        let pal = b.add_system_cmd(["python", "src/pal/build_native_pal.py", "--pal"])
+        let app = b.add_system_cmd([
+            "python",
+            "src/pal/build_native_pal.py",
+            "--build-kova-app",
+            "cmd/sone/main.kova",
+            "kova-out/bin/sone.exe",
+        ])
+        app.depend_on(pal)
+        all.depend_on(app)
+    }
+
+    b.default_step(all)
+}

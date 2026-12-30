@@ -1,0 +1,531 @@
+//! Sone L4 View 1 — Studio Overview (Hardware Switcher, BT HFP Shield, Mic DSP).
+//!
+//! De-AI-ify Craft rules:
+//!   - Surface luminance steps instead of box-in-box borders
+//!   - Concentric inner highlight radii (`concentric_radius(CARD_RADIUS, 6.0) = 8px`)
+//!   - Monochrome `IconId` line art (`C104`), bare meta tags (`C105`)
+//!   - Calm sentence-case headings; color reserved strictly for signal/status
+package x.sone.ui.views_studio
+
+import std.fmt.{fmt_i64, fmt_u64}
+import std.text.{byte_len}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{
+    FLOW_CAPTURE, FLOW_RENDER, transport_label,
+}
+import x.sone.ui.layout.{CONTENT_GAP, SoneLayout, rect_contains}
+import x.sone.ui.motion.{SoneMotion}
+import x.sone.ui.theme.{
+    CARD_RADIUS, CONTROL_INSET, SoneTheme, dbfs_to_norm01, paint_capsule_slider,
+    paint_concentric_pill, paint_milled_slider, paint_mirror_waveform_ribbon,
+    paint_signal_dot_pill, paint_stereo_dbfs_meter, paint_studio_card,
+    paint_vu_meter_peak_hold,
+}
+import x.ui.{SurfaceRect}
+import x.ui.kit.vector_icons.{IconId, paint_icon}
+import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
+import x.ui.paint.{Paint, Painter, RRect}
+import x.ui.shadcn.components.{bounds, label_width, paint_label}
+import x.ui.shadcn.craft.{concentric_radius}
+import x.ui.shadcn.sidebar_widgets.{paint_inline_waveform}
+import x.ui.shadcn.theme.{alpha_tint}
+
+pub const STUDIO_DSP_H: f32 = 124.0
+pub const STUDIO_STRIP_H: f32 = 52.0
+pub const STUDIO_ROW_H: f32 = 74.0
+pub const STUDIO_ROW_GAP: f32 = 8.0
+
+pub struct StudioHit {
+    pub kind: String = "",
+    pub id: String = "",
+    pub idx: i64 = -1,
+    pub value: f32 = 0.0,
+}
+
+fn fmt_pct(scalar: f32) -> String {
+    let pct = builtin.lossy_to[i64](scalar * 100.0 + 0.5)
+    return fmt_i64(pct) + "%"
+}
+
+fn fmt_db(db: f32) -> String {
+    let iv = builtin.lossy_to[i64](db + (if db >= 0.0 { 0.5 } else { -0.5 }))
+    if iv > 0 { return "+" + fmt_i64(iv) + " dB" }
+    return fmt_i64(iv) + " dB"
+}
+
+fn fmt_khz(sr: u32) -> String {
+    if sr == 44100 { return "44.1 kHz" }
+    if sr == 96000 { return "96 kHz" }
+    if sr == 192000 { return "192 kHz" }
+    return "48 kHz"
+}
+
+fn clip_label(mut p: Painter, x: f32, cy: f32, w: f32, text: String, size: f32, color: u32, strong: bool) -> void {
+    if w <= 4.0 || byte_len(text) == 0 { return }
+    let depth = p.push_clip_rect(bounds(x, cy - size * 0.9, w, size * 1.8))
+    paint_label(mut p, x, cy, text, size, color, strong)
+    p.pop_clip_rect(depth)
+}
+
+fn paint_tag_pill(
+    mut p: Painter,
+    t: SoneTheme,
+    x: f32,
+    cy: f32,
+    label: String,
+    active: bool,
+    accent: u32,
+    dpi: f32,
+) -> f32 {
+    let w = label_width(label, 11.0, active) + 18.0
+    let r = bounds(x, cy - 11.0, w, 22.0)
+    let bg = if active {
+        alpha_tint(accent, if t.is_dark { 38 } else { 30 })
+    } else {
+        if t.is_dark { 0xffffff0c } else { 0x09090b08 }
+    }
+    let fg = if active { accent } else { t.meta_text }
+    p.draw_rrect(RRect.uniform(r, 11.0), Paint.fill(bg))
+    if active {
+        p.draw_rrect(RRect.uniform(r, 11.0), Paint.stroke_inside(alpha_tint(accent, 90), 1.0))
+    }
+    paint_label(mut p, x + 9.0, cy, label, 11.0, fg, active)
+    let _ = dpi
+    return w
+}
+
+pub fn paint_studio_view(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    let c = lay.content_rect
+    let mut y = c.y
+
+    // 1) Top calm profile bar + plain-language BT HFP Protection pill (collision-safe)
+    let hfp_txt = if engine.hfp.guard_enabled {
+        "BT Hi-Fi Stereo protected"
+    } else {
+        "BT stereo lock paused"
+    }
+    let hfp_col = if engine.hfp.guard_enabled { t.accent_bt } else { t.meta_text }
+    let hfp_w = label_width(hfp_txt, 11.5, true) + 32.0
+    let hfp_r = bounds(c.x + c.w - hfp_w, y + 2.0, hfp_w, 26.0)
+    paint_signal_dot_pill(mut p, t, hfp_r, hfp_col, if engine.hfp.guard_enabled { 28 } else { 14 }, dpi)
+    p.draw_circle(hfp_r.x + 12.0, hfp_r.y + 13.0, 3.0, Paint.fill(hfp_col))
+    paint_label(mut p, hfp_r.x + 21.0, hfp_r.y + 13.0, hfp_txt, 11.5, hfp_col, true)
+
+    let mut px = c.x
+    paint_label(mut p, px, y + 15.0, "Profiles", 12.0, t.meta_text, false)
+    px = px + 56.0
+    let max_prof = if engine.profiles.len() < 4 { engine.profiles.len() } else { 4 }
+    let mut pi: i64 = 0
+    while pi < max_prof {
+        let prof = engine.profiles[pi]
+        let active = prof.id == engine.active_profile_id
+        let pw = label_width(prof.name, 12.0, active) + 24.0
+        if px + pw > hfp_r.x - 16.0 { break }
+        let pr = bounds(px, y, pw, 30.0)
+        paint_concentric_pill(mut p, t, pr, 15.0, 0.0, active, hover_kind == "profile" && hover_idx == pi, if active { t.accent_live } else { 0 }, dpi)
+        paint_label(mut p, px + 12.0, y + 15.0, prof.name, 12.0, if active { t.primary_text } else { t.icon_text }, active)
+        px = px + pw + 8.0
+        pi = pi + 1
+    }
+
+    y = y + 42.0
+
+    // 2) Favorite Mic quick-swap strip + Live Waveform + Click-Free Hard-Mute button
+    let strip_r = bounds(c.x, y, c.w, STUDIO_STRIP_H)
+    paint_studio_card(mut p, t, strip_r, CARD_RADIUS, true, dpi)
+
+    let scy = strip_r.y + strip_r.h * 0.5
+    let active_mic_name = find_default_name(engine, FLOW_CAPTURE)
+    paint_icon(mut p, IconId.Activity, strip_r.x + 18.0, scy - 8.0, 16.0, if engine.global_mic_muted { t.accent_mute } else { t.accent_live }, dpi)
+    paint_label(mut p, strip_r.x + 42.0, scy - 7.0, "Virtual Mic locked in Zoom / Discord · hot-swap anytime", 11.0, t.meta_text, false)
+    clip_label(mut p, strip_r.x + 42.0, scy + 9.0, 260.0, active_mic_name, 13.5, t.primary_text, true)
+
+    // Right controls: Swap Favorite Mic pill + Hard-Mute button (computed first for safe wave bounds)
+    let mute_w: f32 = 132.0
+    let mute_r = bounds(strip_r.x + strip_r.w - 14.0 - mute_w, scy - 16.0, mute_w, 32.0)
+    let swap_w: f32 = 136.0
+    let swap_r = bounds(mute_r.x - 10.0 - swap_w, scy - 16.0, swap_w, 32.0)
+    let hk_txt = "Ctrl+Shift+M"
+    let hk_w = label_width(hk_txt, 11.0, false)
+    let hk_x = swap_r.x - 18.0 - hk_w
+
+    let wave_x = strip_r.x + 356.0
+    let wave_right = hk_x - 20.0
+    if wave_right - wave_x >= 60.0 {
+        paint_mirror_waveform_ribbon(
+            mut p, t,
+            bounds(wave_x, scy - 13.0, min_f32(220.0, wave_right - wave_x), 26.0),
+            motion.output_wave.phase,
+            if engine.global_mic_muted { t.accent_mute } else { t.accent_live },
+            engine.global_mic_muted,
+            dpi,
+        )
+    }
+
+    let mute_col = if engine.global_mic_muted { t.accent_mute } else { t.accent_live }
+    let mute_bg = if engine.global_mic_muted {
+        alpha_tint(t.accent_mute, if t.is_dark { 46 } else { 32 })
+    } else {
+        if hover_kind == "global_mute" { t.active_fill } else { t.hover_fill }
+    }
+    p.draw_rrect(RRect.uniform(mute_r, concentric_radius(CARD_RADIUS, 6.0)), Paint.fill(mute_bg))
+    p.draw_rrect(RRect.uniform(mute_r, concentric_radius(CARD_RADIUS, 6.0)), Paint.stroke_inside(alpha_tint(mute_col, if engine.global_mic_muted { 120 } else { 60 }), 1.0))
+    p.draw_circle(mute_r.x + 16.0, scy, 3.5, Paint.fill(mute_col))
+    paint_label(mut p, mute_r.x + 26.0, scy, if engine.global_mic_muted { "Muted (Unmute)" } else { "Mute mic" }, 12.0, if engine.global_mic_muted { t.accent_mute } else { t.primary_text }, true)
+
+    paint_concentric_pill(mut p, t, swap_r, CARD_RADIUS, 6.0, false, hover_kind == "cycle_mic", 0, dpi)
+    paint_icon(mut p, IconId.ArrowUpDown, swap_r.x + 12.0, scy - 7.0, 14.0, t.icon_text, dpi)
+    paint_label(mut p, swap_r.x + 32.0, scy, "Swap favorite", 12.0, t.primary_text, false)
+
+    // Bare shortcut hint (C105 — zero keycap box!)
+    paint_label(mut p, hk_x, scy, hk_txt, 11.0, t.meta_text, false)
+
+    y = y + STUDIO_STRIP_H + 20.0
+
+    // 3) Two-column Hardware Switcher (Output devices | Input devices)
+    let col_w = (c.w - CONTENT_GAP) * 0.5
+    let list_h = max_f32(220.0, c.h - (y - c.y) - STUDIO_DSP_H - 18.0)
+
+    // Left column: Output devices
+    paint_endpoint_column(
+        mut p, t, bounds(c.x, y, col_w, list_h),
+        engine, motion, FLOW_RENDER, "Output devices", "Speakers, monitors & Bluetooth A2DP",
+        hover_kind, hover_idx, dpi,
+    )
+
+    // Right column: Input devices
+    paint_endpoint_column(
+        mut p, t, bounds(c.x + col_w + CONTENT_GAP, y, col_w, list_h),
+        engine, motion, FLOW_CAPTURE, "Input devices",
+        if engine.lock_decoupled_mic { "Mic lock active · decoupled from speaker" } else { "Microphones & virtual capture bus" },
+        hover_kind, hover_idx, dpi,
+    )
+
+    // 4) Bottom Active Virtual Mic DSP Rack
+    let dsp_r = bounds(c.x, y + list_h + 18.0, c.w, STUDIO_DSP_H)
+    paint_dsp_rack(mut p, t, dsp_r, engine, motion, hover_kind, hover_idx, dpi)
+}
+
+fn find_default_name(engine: SoneEngine, flow: i32) -> String {
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() {
+        let ep = engine.endpoints[i]
+        if ep.flow == flow && ep.is_default_console {
+            return ep.name
+        }
+        i = i + 1
+    }
+    return if flow == FLOW_CAPTURE { "Default microphone" } else { "Default output" }
+}
+
+fn paint_endpoint_column(
+    mut p: Painter,
+    t: SoneTheme,
+    col: SurfaceRect,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    flow: i32,
+    title: String,
+    subtitle: String,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    // Column header (calm sentence case, bare count — no gray pill!)
+    paint_label(mut p, col.x + 2.0, col.y + 10.0, title, 14.5, t.primary_text, true)
+    let mut count: i64 = 0
+    let mut k: i64 = 0
+    while k < engine.endpoints.len() {
+        if engine.endpoints[k].flow == flow { count = count + 1 }
+        k = k + 1
+    }
+    let cnt_str = fmt_i64(count)
+    let tw = label_width(title, 14.5, true)
+    paint_label(mut p, col.x + 12.0 + tw, col.y + 10.0, cnt_str, 12.0, t.meta_text, false)
+    let sw = label_width(subtitle, 11.5, false)
+    paint_label(mut p, col.x + col.w - sw - 2.0, col.y + 10.0, subtitle, 11.5, t.meta_text, false)
+
+    let mut ry = col.y + 30.0
+    let max_y = col.y + col.h
+    let mut row_i: i64 = 0
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() {
+        let ep = engine.endpoints[i]
+        if ep.flow == flow {
+            if ry + STUDIO_ROW_H <= max_y + 2.0 {
+                let rr = bounds(col.x, ry, col.w, STUDIO_ROW_H)
+                let is_def = ep.is_default_console
+                let is_hov = (flow == FLOW_RENDER && hover_kind == "out_row" && hover_idx == i) ||
+                             (flow == FLOW_CAPTURE && hover_kind == "in_row" && hover_idx == i)
+                paint_studio_card(mut p, t, rr, CARD_RADIUS, is_def || is_hov, dpi)
+
+                // Active left indicator lip inside card
+                if is_def {
+                    let dot_col = if ep.is_bluetooth && !ep.is_hfp_profile { t.accent_bt } else { t.accent_live }
+                    p.draw_rrect(
+                        RRect.uniform(bounds(rr.x + 6.0, rr.y + 20.0, 3.0, rr.h - 40.0), 1.5),
+                        Paint.fill(dot_col),
+                    )
+                }
+
+                // Monochrome device icon (C104 — no rainbow tiles!)
+                let ic = if ep.is_virtual_cable { IconId.Sliders } else if flow == FLOW_CAPTURE { IconId.Activity } else { IconId.Play }
+                let ic_col = if ep.muted { t.accent_mute } else if is_def { t.primary_text } else { t.icon_text }
+                paint_icon(mut p, ic, rr.x + 18.0, rr.y + 16.0, 16.0, ic_col, dpi)
+
+                // Title + bare meta line
+                let name_x = rr.x + 42.0
+                let badges_reserve: f32 = 176.0
+                clip_label(mut p, name_x, rr.y + 22.0, rr.w - 42.0 - badges_reserve, ep.name, 13.0, t.primary_text, is_def)
+                let meta = transport_label(ep.transport) + " · " + fmt_khz(ep.sample_rate) + " · " + fmt_u64(builtin.to[u64](ep.channels)) + "ch"
+                paint_label(mut p, name_x, rr.y + 39.0, meta, 11.0, if ep.is_hfp_profile { t.accent_warn } else { t.meta_text }, false)
+
+                // Right-aligned Default / Comms quick-assign pills
+                let mut bx = rr.x + rr.w - 14.0
+                let comms_w = label_width("Comms", 11.0, ep.is_default_comms) + 18.0
+                bx = bx - comms_w
+                let _ = paint_tag_pill(mut p, t, bx, rr.y + 24.0, "Comms", ep.is_default_comms, t.accent_bt, dpi)
+
+                let def_w = label_width("Default", 11.0, is_def) + 18.0
+                bx = bx - 6.0 - def_w
+                let _ = paint_tag_pill(mut p, t, bx, rr.y + 24.0, "Default", is_def, t.accent_live, dpi)
+
+                if flow == FLOW_CAPTURE {
+                    let star_x = bx - 22.0
+                    let star_col = if ep.is_favorite { t.accent_warn } else { t.meta_text }
+                    p.draw_circle(star_x, rr.y + 24.0, if ep.is_favorite { 4.0 } else { 2.5 }, Paint.fill(star_col))
+                }
+
+                // Bottom row inside card: ballistic peak-hold VU meter + milled volume slider + bare % readout
+                let meter_r = bounds(name_x, rr.y + 54.0, 96.0, 10.0)
+                let pl: f32 = if ep.muted { 0.0 } else if motion.metering_enabled { max_f32(ep.peak_l, if row_i == 0 { motion.meter_a_l * 0.85 } else { 0.0 }) } else { 0.0 }
+                let pr: f32 = if ep.muted { 0.0 } else if motion.metering_enabled { max_f32(ep.peak_r, if row_i == 0 { motion.meter_a_r * 0.85 } else { 0.0 }) } else { 0.0 }
+                paint_vu_meter_peak_hold(mut p, t, meter_r, pl, pr, min_f32(1.0, pl + 0.08), min_f32(1.0, pr + 0.06), ep.muted, dpi)
+
+                let vol_txt = if ep.muted { "Muted" } else { fmt_pct(ep.volume_scalar) }
+                let vol_x = rr.x + rr.w - 14.0 - 44.0
+                paint_label(mut p, vol_x + (44.0 - label_width(vol_txt, 11.5, false)), rr.y + 59.0, vol_txt, 11.5, if ep.muted { t.accent_mute } else { t.meta_text }, false)
+
+                let sl_x = meter_r.x + meter_r.w + 16.0
+                let sl_w = max_f32(80.0, vol_x - sl_x - 12.0)
+                paint_milled_slider(
+                    mut p, t, bounds(sl_x, rr.y + 49.0, sl_w, 20.0),
+                    ep.volume_scalar,
+                    if flow == FLOW_CAPTURE { t.accent_live } else { t.accent_bt },
+                    ep.muted,
+                    hover_kind == "ep_vol" && hover_idx == i,
+                    11,
+                    dpi,
+                )
+
+                ry = ry + STUDIO_ROW_H + STUDIO_ROW_GAP
+                row_i = row_i + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn paint_dsp_rack(
+    mut p: Painter,
+    t: SoneTheme,
+    r: SurfaceRect,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    hover_kind: String,
+    hover_idx: i64,
+    dpi: f32,
+) -> void {
+    let _ = hover_idx
+    paint_studio_card(mut p, t, r, CARD_RADIUS, false, dpi)
+    let x = r.x + 20.0
+    paint_label(mut p, x, r.y + 24.0, "Active virtual mic DSP", 13.5, t.primary_text, true)
+
+    // Gate & hot-swap status meta (right-aligned, bare text)
+    let gate_txt = if engine.mic_stats.gate_open { "Gate open" } else { "Gate closed" }
+    let gate_col = if engine.mic_cfg.noise_gate_enabled && engine.mic_stats.gate_open { t.accent_live } else { t.meta_text }
+    let gw = label_width(gate_txt, 11.5, true)
+    paint_label(mut p, r.x + r.w - 20.0 - gw, r.y + 24.0, gate_txt, 11.5, gate_col, true)
+    p.draw_circle(r.x + r.w - 20.0 - gw - 10.0, r.y + 24.0, 3.0, Paint.fill(gate_col))
+
+    let swap_meta = "Hot-swaps: " + fmt_u64(builtin.to[u64](engine.mic_stats.hot_swap_count)) + " · Click-free 12ms ramp"
+    let smw = label_width(swap_meta, 11.0, false)
+    paint_label(mut p, r.x + r.w - 20.0 - gw - 32.0 - smw, r.y + 24.0, swap_meta, 11.0, t.meta_text, false)
+
+    // 4 horizontal DSP blocks cleanly separated by breathing whitespace
+    let block_y = r.y + 48.0
+    let block_w = (r.w - 40.0 - 60.0) * 0.25
+
+    // 1. Gain (-24 .. +24 dB)
+    let gx = x
+    paint_label(mut p, gx, block_y + 8.0, "Input gain", 11.5, t.icon_text, false)
+    let g_val = fmt_db(engine.mic_cfg.gain_db)
+    paint_label(mut p, gx + block_w - label_width(g_val, 11.5, true), block_y + 8.0, g_val, 11.5, t.primary_text, true)
+    let gain_norm = clamp01_f32((engine.mic_cfg.gain_db + 24.0) / 48.0)
+    paint_capsule_slider(mut p, t, bounds(gx, block_y + 24.0, block_w, 20.0), gain_norm, t.accent_live, engine.mic_cfg.soft_muted, hover_kind == "dsp_gain", dpi)
+    paint_label(mut p, gx, block_y + 52.0, "-24 dB", 10.5, t.meta_text, false)
+    paint_label(mut p, gx + block_w - label_width("+24 dB", 10.5, false), block_y + 52.0, "+24 dB", 10.5, t.meta_text, false)
+
+    // 2. Noise Gate Threshold (-80 .. 0 dB)
+    let nx = gx + block_w + 20.0
+    paint_label(mut p, nx, block_y + 8.0, "Noise gate", 11.5, t.icon_text, false)
+    let n_val = if engine.mic_cfg.noise_gate_enabled { fmt_db(engine.mic_cfg.gate_threshold_db) } else { "Bypass" }
+    paint_label(mut p, nx + block_w - label_width(n_val, 11.5, true), block_y + 8.0, n_val, 11.5, if engine.mic_cfg.noise_gate_enabled { t.primary_text } else { t.meta_text }, true)
+    let gate_norm = clamp01_f32((engine.mic_cfg.gate_threshold_db + 80.0) / 80.0)
+    paint_capsule_slider(mut p, t, bounds(nx, block_y + 24.0, block_w, 20.0), gate_norm, t.accent_bt, !engine.mic_cfg.noise_gate_enabled, hover_kind == "dsp_gate", dpi)
+    let timing = "Atk " + fmt_i64(builtin.to[i64](engine.mic_cfg.gate_attack_ms)) + "ms · Rel " + fmt_i64(builtin.to[i64](engine.mic_cfg.gate_release_ms)) + "ms"
+    paint_label(mut p, nx, block_y + 52.0, timing, 10.5, t.meta_text, false)
+
+    // 3. Multi-Mic Mix (0 .. 100%)
+    let mx = nx + block_w + 20.0
+    paint_label(mut p, mx, block_y + 8.0, "Multi-mic mix", 11.5, t.icon_text, false)
+    let m_val = fmt_pct(engine.mic_cfg.secondary_mix_gain)
+    paint_label(mut p, mx + block_w - label_width(m_val, 11.5, true), block_y + 8.0, m_val, 11.5, t.primary_text, true)
+    paint_capsule_slider(mut p, t, bounds(mx, block_y + 24.0, block_w, 20.0), engine.mic_cfg.secondary_mix_gain, t.accent_live, engine.mic_cfg.soft_muted, hover_kind == "dsp_mix", dpi)
+    paint_label(mut p, mx, block_y + 52.0, "Secondary mic blend", 10.5, t.meta_text, false)
+
+    // 4. Input / Output level readout + Sidetone toggle (collision-safe labels)
+    let ox = mx + block_w + 20.0
+    paint_label(mut p, ox, block_y + 8.0, "Bus levels", 11.5, t.icon_text, false)
+    let side_txt = if engine.mic_cfg.sidetone_enabled { "Sidetone on" } else { "Sidetone off" }
+    let side_col = if engine.mic_cfg.sidetone_enabled { t.accent_bt } else { t.meta_text }
+    paint_label(mut p, ox + block_w - label_width(side_txt, 11.5, true), block_y + 8.0, side_txt, 11.5, side_col, true)
+    let in_l: f32 = if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.mic_stats.input_dbfs), motion.mic_in_peak) } else { 0.0 }
+    let out_l: f32 = if engine.mic_cfg.soft_muted { 0.0 } else if motion.metering_enabled { max_f32(dbfs_to_norm01(engine.mic_stats.output_dbfs), motion.mic_out_peak) } else { 0.0 }
+    paint_stereo_dbfs_meter(mut p, t, bounds(ox, block_y + 28.0, block_w, 12.0), in_l, out_l, engine.mic_cfg.soft_muted, dpi)
+    let lvl_txt = "In " + fmt_db(engine.mic_stats.input_dbfs) + " · Out " + fmt_db(engine.mic_stats.output_dbfs)
+    paint_label(mut p, ox, block_y + 52.0, lvl_txt, 10.5, t.meta_text, false)
+}
+
+pub fn hit_test_studio_view(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f32) -> StudioHit {
+    let c = lay.content_rect
+    let y0 = c.y
+
+    // Profile pills
+    let mut px = c.x + 56.0
+    let max_prof = if engine.profiles.len() < 4 { engine.profiles.len() } else { 4 }
+    let mut pi: i64 = 0
+    while pi < max_prof {
+        let prof = engine.profiles[pi]
+        let active = prof.id == engine.active_profile_id
+        let pw = label_width(prof.name, 12.0, active) + 24.0
+        if rect_contains(bounds(px, y0, pw, 30.0), mx, my) {
+            return StudioHit { kind: "profile", id: prof.id, idx: pi }
+        }
+        px = px + pw + 8.0
+        pi = pi + 1
+    }
+
+    // BT HFP guard pill
+    let hfp_txt = if engine.hfp.guard_enabled {
+        "BT Hi-Fi Stereo protected"
+    } else {
+        "BT stereo lock paused"
+    }
+    let hfp_w = label_width(hfp_txt, 11.5, true) + 32.0
+    if rect_contains(bounds(c.x + c.w - hfp_w, y0 + 2.0, hfp_w, 26.0), mx, my) {
+        return StudioHit { kind: "hfp_toggle", id: "", idx: 0 }
+    }
+
+    // Active mic bar (mute & swap favorite)
+    let strip_r = bounds(c.x, y0 + 42.0, c.w, STUDIO_STRIP_H)
+    let scy = strip_r.y + strip_r.h * 0.5
+    let mute_w: f32 = 132.0
+    let mute_r = bounds(strip_r.x + strip_r.w - 14.0 - mute_w, scy - 16.0, mute_w, 32.0)
+    if rect_contains(mute_r, mx, my) {
+        return StudioHit { kind: "global_mute" }
+    }
+    let swap_w: f32 = 136.0
+    let swap_r = bounds(mute_r.x - 10.0 - swap_w, scy - 16.0, swap_w, 32.0)
+    if rect_contains(swap_r, mx, my) {
+        return StudioHit { kind: "cycle_mic" }
+    }
+
+    // Hardware columns
+    let y_cols = y0 + 42.0 + STUDIO_STRIP_H + 20.0
+    let col_w = (c.w - CONTENT_GAP) * 0.5
+    let list_h = max_f32(220.0, c.h - (y_cols - c.y) - STUDIO_DSP_H - 18.0)
+
+    let h_out = hit_endpoint_column(bounds(c.x, y_cols, col_w, list_h), engine, FLOW_RENDER, mx, my)
+    if h_out.kind != "" { return h_out }
+    let h_in = hit_endpoint_column(bounds(c.x + col_w + CONTENT_GAP, y_cols, col_w, list_h), engine, FLOW_CAPTURE, mx, my)
+    if h_in.kind != "" { return h_in }
+
+    // DSP rack sliders
+    let dsp_r = bounds(c.x, y_cols + list_h + 18.0, c.w, STUDIO_DSP_H)
+    if rect_contains(dsp_r, mx, my) {
+        let block_y = dsp_r.y + 48.0
+        let block_w = (dsp_r.w - 40.0 - 60.0) * 0.25
+        let gx = dsp_r.x + 20.0
+        let nx = gx + block_w + 20.0
+        let mx_x = nx + block_w + 20.0
+        let ox = mx_x + block_w + 20.0
+        if rect_contains(bounds(gx, block_y + 20.0, block_w, 28.0), mx, my) {
+            let ratio = clamp01_f32((mx - gx) / max_f32(1.0, block_w))
+            return StudioHit { kind: "dsp_gain", value: ratio * 48.0 - 24.0 }
+        }
+        if rect_contains(bounds(nx, block_y + 20.0, block_w, 28.0), mx, my) {
+            let ratio = clamp01_f32((mx - nx) / max_f32(1.0, block_w))
+            return StudioHit { kind: "dsp_gate", value: ratio * 80.0 - 80.0 }
+        }
+        if rect_contains(bounds(nx, block_y, block_w, 20.0), mx, my) {
+            return StudioHit { kind: "dsp_gate_toggle" }
+        }
+        if rect_contains(bounds(mx_x, block_y + 20.0, block_w, 28.0), mx, my) {
+            let ratio = clamp01_f32((mx - mx_x) / max_f32(1.0, block_w))
+            return StudioHit { kind: "dsp_mix", value: ratio }
+        }
+        if rect_contains(bounds(ox, block_y, block_w, 24.0), mx, my) {
+            return StudioHit { kind: "dsp_sidetone" }
+        }
+    }
+    return StudioHit {}
+}
+
+fn hit_endpoint_column(col: SurfaceRect, engine: SoneEngine, flow: i32, mx: f32, my: f32) -> StudioHit {
+    if !rect_contains(col, mx, my) { return StudioHit {} }
+    let mut ry = col.y + 30.0
+    let max_y = col.y + col.h
+    let mut i: i64 = 0
+    while i < engine.endpoints.len() {
+        let ep = engine.endpoints[i]
+        if ep.flow == flow {
+            if ry + STUDIO_ROW_H <= max_y + 2.0 {
+                let rr = bounds(col.x, ry, col.w, STUDIO_ROW_H)
+                if rect_contains(rr, mx, my) {
+                    let mut bx = rr.x + rr.w - 14.0
+                    let comms_w = label_width("Comms", 11.0, ep.is_default_comms) + 18.0
+                    bx = bx - comms_w
+                    if rect_contains(bounds(bx, rr.y + 13.0, comms_w, 22.0), mx, my) {
+                        return StudioHit { kind: "set_comms", id: ep.id, idx: i }
+                    }
+                    let def_w = label_width("Default", 11.0, ep.is_default_console) + 18.0
+                    bx = bx - 6.0 - def_w
+                    if rect_contains(bounds(bx, rr.y + 13.0, def_w, 22.0), mx, my) {
+                        return StudioHit { kind: "set_default", id: ep.id, idx: i }
+                    }
+                    let vol_x = rr.x + rr.w - 14.0 - 44.0
+                    let sl_x = rr.x + 42.0 + 96.0 + 16.0
+                    let sl_w = max_f32(80.0, vol_x - sl_x - 12.0)
+                    if rect_contains(bounds(sl_x, rr.y + 46.0, sl_w, 26.0), mx, my) {
+                        let ratio = clamp01_f32((mx - sl_x) / max_f32(1.0, sl_w))
+                        return StudioHit { kind: "ep_vol", id: ep.id, idx: i, value: ratio }
+                    }
+                    return StudioHit { kind: "set_default", id: ep.id, idx: i }
+                }
+                ry = ry + STUDIO_ROW_H + STUDIO_ROW_GAP
+            }
+        }
+        i = i + 1
+    }
+    return StudioHit {}
+}

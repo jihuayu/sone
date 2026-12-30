@@ -1,0 +1,1102 @@
+//! Sone L2 Authoritative `SoneEngine` + Per-Client `SoneClientSession`.
+//!
+//! Shared by Native Desktop (`sone.exe`, 0-JSON Typed Direct) and the
+//! Isomorphic B/S Phone Remote Gateway (`sone serve --port 8095`).
+//! Strictly L2: zero `x.ui.*` or `x.infra.*` imports, zero nested `Vec[Vec[T]]`.
+package x.sone.model.engine
+
+import std.collections.{Vec}
+import std.fmt.{fmt_i64, fmt_u64}
+import std.text.{byte_len}
+import x.app.service.runtime.{ServiceError}
+import x.app.service.session.{
+    DevicePairing, RbacRole, ServiceSession, SessionManager,
+}
+import x.app.service.stream.{
+    DeliveryClass, PatchKind, StreamEvent, TopicJournal, TopicJournalConfig,
+}
+import x.sone.bus.backend.{
+    demo_bus_status, probe_from_endpoints, probe_live_bus, switch_bus_tier,
+}
+import x.sone.model.types.{
+    BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, CHIME_MIC_SWAP,
+    CHIME_MUTE_OFF, CHIME_MUTE_ON, CHIME_PROFILE, FLOW_ALL, FLOW_CAPTURE,
+    FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_CONSOLE, ROLE_DEFAULT_ALL,
+    ROLE_MULTIMEDIA, TRANSPORT_BLUETOOTH_A2DP, TRANSPORT_BLUETOOTH_HFP,
+    TRANSPORT_USB, TRANSPORT_VIRTUAL_SONE, TRANSPORT_VIRTUAL_VBCABLE,
+    TRANSPORT_ANALOG,
+    AppAudioSession, AudioEndpoint, AudioProfile, BtHfpStatus, MicBusConfig,
+    MicBusTelemetry, SyncOutputTarget, VirtualBusStatus,
+}
+import x.sone.pal.audio_ffi.{
+    pal_device_generation, pal_enum_app_sessions, pal_enum_endpoints,
+    pal_get_endpoint_peak, pal_init, pal_metering_is_enabled,
+    pal_mic_bus_apply, pal_mic_bus_get_stats, pal_monotonic_ns,
+    pal_play_chime, pal_set_app_volume, pal_set_default_endpoint,
+    pal_set_endpoint_mute, pal_set_endpoint_volume, pal_sync_get_stats,
+    pal_unix_now_s,
+}
+import x.sone.profiles.store.{
+    SoneConfigState, builtin_profiles, default_config_path, find_profile_idx,
+    load_config_from_path, save_config_to_path,
+}
+import x.sone.routing.router.{
+    AppRouteRule, MicHotSwapState, configure_hfp_guard, effective_role_mask,
+    evaluate_hfp_guard, find_best_physical_mic, find_endpoint_idx,
+    next_favorite_mic_id, route_app_session, upsert_route_rule,
+}
+import x.sone.sync.controller.{
+    CalibState, apply_master_volume_proportional, apply_sync_target_update,
+    clamp_calib_bpm, clamp_delay_ms, clamp_gain_scalar, clamp_mic_cfg,
+    delay_ms_to_watermark_pct, set_calib_pulse, start_sync_engine,
+    stop_sync_engine,
+}
+
+pub const SONE_STREAM_TOPIC: String = "sone.audio"
+
+/// Per-client isolated session bound to `SessionManager` RBAC & optional headphone slot.
+pub struct SoneClientSession {
+    pub session_id: String,
+    pub device_id: String,
+    pub principal: String,
+    pub role: RbacRole,
+    pub bound_target_slot: i64, // -1 = unrestricted (Admin/Operator), 0..3 = Listener slot
+    pub last_seq: u64,
+    pub svc_session: ServiceSession,
+}
+
+impl SoneClientSession {
+    pub fn from_service_session(svc: ServiceSession, bound_target_slot: i64) -> SoneClientSession {
+        return SoneClientSession {
+            session_id: svc.session_id,
+            device_id: svc.device_id,
+            principal: svc.principal,
+            role: svc.role,
+            bound_target_slot: bound_target_slot,
+            last_seq: 0,
+            svc_session: svc,
+        }
+    }
+}
+
+/// Authoritative Sone Studio Engine (shared by Native Desktop + Phone Remote Gateway).
+pub struct SoneEngine {
+    pub demo_mode: bool,
+    pub endpoints: Vec[AudioEndpoint],
+    pub sessions: Vec[AppAudioSession],
+    pub bus: VirtualBusStatus,
+    pub hfp: BtHfpStatus,
+    pub sync_running: bool,
+    pub sync_source_id: String,
+    pub sync_targets: Vec[SyncOutputTarget],
+    pub calib_running: bool,
+    pub calib_bpm: u32,
+    pub mic_cfg: MicBusConfig,
+    pub mic_stats: MicBusTelemetry,
+    pub profiles: Vec[AudioProfile],
+    pub active_profile_id: String,
+    pub lock_decoupled_mic: bool,
+    pub global_mic_muted: bool,
+    pub remote_running: bool,
+    pub remote_port: u16,
+    pub pairing_code: String,
+    pub last_device_gen: u64,
+    pub epoch: u64,
+    pub revision: u64,
+    pub status_banner: String,
+    pub journal: TopicJournal,
+    pub auth_sessions: SessionManager,
+    pub hot_swap: MicHotSwapState,
+    pub calib: CalibState,
+    pub route_rules: Vec[AppRouteRule],
+    pub config_path: String,
+    pub demo_tick: u64,
+}
+
+fn new_journal() -> TopicJournal {
+    let cfg = TopicJournalConfig {
+        max_entries: 256,
+        max_bytes: 2097152,
+        slow_consumer_max_queued: 64,
+    }
+    return TopicJournal.create(SONE_STREAM_TOPIC, 1, cfg)
+}
+
+fn empty_sync_targets() -> Vec[SyncOutputTarget] {
+    let mut targets: Vec[SyncOutputTarget] = Vec.new()
+    targets.push(SyncOutputTarget { slot_idx: 0, label: "Listener A" })
+    targets.push(SyncOutputTarget { slot_idx: 1, label: "Listener B" })
+    return move targets
+}
+
+fn demo_endpoints() -> Vec[AudioEndpoint] {
+    let mut eps: Vec[AudioEndpoint] = Vec.new()
+    eps.push(AudioEndpoint {
+        id: "bt-sony-xm5",
+        name: "Sony WH-1000XM5",
+        adapter: "Bluetooth A2DP Stereo",
+        flow: FLOW_RENDER,
+        state: 1,
+        transport: TRANSPORT_BLUETOOTH_A2DP,
+        is_default_console: true,
+        is_default_multimedia: true,
+        is_default_comms: true,
+        is_bluetooth: true,
+        is_hfp_profile: false,
+        is_virtual_cable: false,
+        volume_scalar: 0.78,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.42,
+        peak_r: 0.39,
+        peak_dbfs: -11.4,
+        is_favorite: true,
+    })
+    eps.push(AudioEndpoint {
+        id: "bt-airpods-pro2",
+        name: "AirPods Pro 2",
+        adapter: "Bluetooth A2DP Stereo",
+        flow: FLOW_RENDER,
+        state: 1,
+        transport: TRANSPORT_BLUETOOTH_A2DP,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: true,
+        is_hfp_profile: false,
+        is_virtual_cable: false,
+        volume_scalar: 0.72,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.36,
+        peak_r: 0.38,
+        peak_dbfs: -13.1,
+        is_favorite: true,
+    })
+    eps.push(AudioEndpoint {
+        id: "spk-desk-monitors",
+        name: "Studio Monitors",
+        adapter: "USB Audio Interface",
+        flow: FLOW_RENDER,
+        state: 1,
+        transport: TRANSPORT_USB,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: false,
+        is_hfp_profile: false,
+        is_virtual_cable: false,
+        volume_scalar: 0.64,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.12,
+        peak_r: 0.11,
+        peak_dbfs: -24.5,
+        is_favorite: true,
+    })
+    eps.push(AudioEndpoint {
+        id: "sone-virt-spk-01",
+        name: "Sone Virtual Speaker",
+        adapter: "Signed Virtual Audio Cable",
+        flow: FLOW_RENDER,
+        state: 1,
+        transport: TRANSPORT_VIRTUAL_VBCABLE,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: false,
+        is_hfp_profile: false,
+        is_virtual_cable: true,
+        volume_scalar: 1.0,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.48,
+        peak_r: 0.46,
+        peak_dbfs: -9.8,
+        is_favorite: false,
+    })
+    eps.push(AudioEndpoint {
+        id: "usb-shure-mv7",
+        name: "Shure MV7",
+        adapter: "USB Podcast Microphone",
+        flow: FLOW_CAPTURE,
+        state: 1,
+        transport: TRANSPORT_USB,
+        is_default_console: true,
+        is_default_multimedia: true,
+        is_default_comms: true,
+        is_bluetooth: false,
+        is_hfp_profile: false,
+        is_virtual_cable: false,
+        volume_scalar: 0.86,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.31,
+        peak_r: 0.31,
+        peak_dbfs: -16.2,
+        is_favorite: true,
+    })
+    eps.push(AudioEndpoint {
+        id: "usb-elgato-wave3",
+        name: "Elgato Wave:3",
+        adapter: "USB Condenser Microphone",
+        flow: FLOW_CAPTURE,
+        state: 1,
+        transport: TRANSPORT_USB,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: false,
+        is_hfp_profile: false,
+        is_virtual_cable: false,
+        volume_scalar: 0.75,
+        muted: false,
+        sample_rate: 48000,
+        channels: 1,
+        peak_l: 0.04,
+        peak_r: 0.04,
+        peak_dbfs: -38.0,
+        is_favorite: true,
+    })
+    eps.push(AudioEndpoint {
+        id: "bt-sony-xm5-hfp",
+        name: "Sony WH-1000XM5 Hands-Free",
+        adapter: "Bluetooth HFP AG Audio",
+        flow: FLOW_CAPTURE,
+        state: 1,
+        transport: TRANSPORT_BLUETOOTH_HFP,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: true,
+        is_hfp_profile: true,
+        is_virtual_cable: false,
+        volume_scalar: 0.60,
+        muted: false,
+        sample_rate: 16000,
+        channels: 1,
+        peak_l: 0.0,
+        peak_r: 0.0,
+        peak_dbfs: -120.0,
+        is_favorite: false,
+    })
+    eps.push(AudioEndpoint {
+        id: "sone-virt-mic-01",
+        name: "Sone Virtual Mic",
+        adapter: "Signed Virtual Audio Cable",
+        flow: FLOW_CAPTURE,
+        state: 1,
+        transport: TRANSPORT_VIRTUAL_VBCABLE,
+        is_default_console: false,
+        is_default_multimedia: false,
+        is_default_comms: false,
+        is_bluetooth: false,
+        is_hfp_profile: false,
+        is_virtual_cable: true,
+        volume_scalar: 1.0,
+        muted: false,
+        sample_rate: 48000,
+        channels: 2,
+        peak_l: 0.30,
+        peak_r: 0.30,
+        peak_dbfs: -16.8,
+        is_favorite: false,
+    })
+    return move eps
+}
+
+fn demo_app_sessions() -> Vec[AppAudioSession] {
+    let mut out: Vec[AppAudioSession] = Vec.new()
+    out.push(AppAudioSession {
+        pid: 14208,
+        process_name: "chrome.exe",
+        display_name: "Chrome",
+        render_endpoint_id: "sone-virt-spk-01",
+        capture_endpoint_id: "sone-virt-mic-01",
+        volume_scalar: 0.85,
+        muted: false,
+        peak_level: 0.52,
+        is_active: true,
+        is_system_sounds: false,
+    })
+    out.push(AppAudioSession {
+        pid: 8812,
+        process_name: "discord.exe",
+        display_name: "Discord",
+        render_endpoint_id: "bt-sony-xm5",
+        capture_endpoint_id: "sone-virt-mic-01",
+        volume_scalar: 0.92,
+        muted: false,
+        peak_level: 0.28,
+        is_active: true,
+        is_system_sounds: false,
+    })
+    out.push(AppAudioSession {
+        pid: 21540,
+        process_name: "spotify.exe",
+        display_name: "Spotify",
+        render_endpoint_id: "sone-virt-spk-01",
+        capture_endpoint_id: "",
+        volume_scalar: 0.68,
+        muted: false,
+        peak_level: 0.44,
+        is_active: true,
+        is_system_sounds: false,
+    })
+    out.push(AppAudioSession {
+        pid: 17390,
+        process_name: "zoom.exe",
+        display_name: "Zoom",
+        render_endpoint_id: "bt-sony-xm5",
+        capture_endpoint_id: "usb-shure-mv7",
+        volume_scalar: 1.0,
+        muted: false,
+        peak_level: 0.19,
+        is_active: true,
+        is_system_sounds: false,
+    })
+    out.push(AppAudioSession {
+        pid: 9404,
+        process_name: "obs64.exe",
+        display_name: "OBS Studio",
+        render_endpoint_id: "spk-desk-monitors",
+        capture_endpoint_id: "sone-virt-mic-01",
+        volume_scalar: 0.74,
+        muted: false,
+        peak_level: 0.35,
+        is_active: true,
+        is_system_sounds: false,
+    })
+    return move out
+}
+
+fn demo_sync_targets() -> Vec[SyncOutputTarget] {
+    let mut targets: Vec[SyncOutputTarget] = Vec.new()
+    targets.push(SyncOutputTarget {
+        slot_idx: 0,
+        endpoint_id: "bt-sony-xm5",
+        label: "Sony WH-1000XM5",
+        enabled: true,
+        gain_scalar: 0.88,
+        muted: false,
+        delay_ms: 38.0,
+        asrc_enabled: true,
+        active: true,
+        measured_drift_ppm: -8.4,
+        asrc_ppm_offset: 84,
+        buffer_fill_pct: delay_ms_to_watermark_pct(38.0),
+        underruns: 0,
+        overruns: 0,
+        peak_dbfs: -11.4,
+        callback_us_p99: 380,
+    })
+    targets.push(SyncOutputTarget {
+        slot_idx: 1,
+        endpoint_id: "bt-airpods-pro2",
+        label: "AirPods Pro 2",
+        enabled: true,
+        gain_scalar: 0.82,
+        muted: false,
+        delay_ms: 12.0,
+        asrc_enabled: true,
+        active: true,
+        measured_drift_ppm: 14.2,
+        asrc_ppm_offset: -142,
+        buffer_fill_pct: delay_ms_to_watermark_pct(12.0),
+        underruns: 0,
+        overruns: 0,
+        peak_dbfs: -13.1,
+        callback_us_p99: 410,
+    })
+    return move targets
+}
+
+fn now_ms_monotonic() -> i64 {
+    return builtin.lossy_to[i64](pal_monotonic_ns() / 1000000)
+}
+
+impl SoneEngine {
+    /// Initializes a live engine backed by native Core Audio / WASAPI PAL.
+    @io
+    pub fn new_live() -> SoneEngine {
+        let _ = pal_init(0)
+        let cfg_path = default_config_path()
+        let (cfg, profiles) = load_config_from_path(cfg_path)
+        let endpoints = pal_enum_endpoints(FLOW_ALL)
+        let sessions = pal_enum_app_sessions()
+        let bus = probe_live_bus(endpoints.as_slice())
+        let preferred_mic = if byte_len(cfg.preferred_mic_id) > 0 {
+            cfg.preferred_mic_id
+        } else {
+            find_best_physical_mic(endpoints.as_slice())
+        }
+        let mut hfp = BtHfpStatus {
+            guard_enabled: cfg.bt_hfp_guard,
+            preferred_mic_id: preferred_mic,
+        }
+        let (eval_hfp, should_restore) = evaluate_hfp_guard(hfp, endpoints.as_slice())
+        hfp = eval_hfp
+        if should_restore && byte_len(hfp.preferred_mic_id) > 0 {
+            let _ = pal_set_default_endpoint(hfp.preferred_mic_id, ROLE_COMMUNICATIONS)
+        }
+        let mut targets = empty_sync_targets()
+        targets[0].delay_ms = cfg.sync_target_a_delay_ms
+        targets[1].delay_ms = cfg.sync_target_b_delay_ms
+
+        let mic_cfg = MicBusConfig {
+            active_source_id: preferred_mic,
+            virtual_mic_sink_id: bus.virtual_mic_id,
+            soft_muted: cfg.global_mic_muted,
+        }
+
+        return SoneEngine {
+            demo_mode: false,
+            endpoints: move endpoints,
+            sessions: move sessions,
+            bus: bus,
+            hfp: hfp,
+            sync_running: false,
+            sync_source_id: bus.virtual_speaker_id,
+            sync_targets: move targets,
+            calib_running: false,
+            calib_bpm: 90,
+            mic_cfg: mic_cfg,
+            mic_stats: MicBusTelemetry {},
+            profiles: move profiles,
+            active_profile_id: cfg.active_profile_id,
+            lock_decoupled_mic: cfg.lock_decoupled_mic,
+            global_mic_muted: cfg.global_mic_muted,
+            remote_running: false,
+            remote_port: 8095,
+            pairing_code: "",
+            last_device_gen: pal_device_generation(),
+            epoch: 1,
+            revision: 1,
+            status_banner: "Ready",
+            journal: new_journal(),
+            auth_sessions: SessionManager.create(),
+            hot_swap: MicHotSwapState.create(bus.virtual_mic_id, preferred_mic),
+            calib: CalibState.create(),
+            route_rules: Vec[AppRouteRule].new(),
+            config_path: cfg_path,
+            demo_tick: 0,
+        }
+    }
+
+    /// Deterministic realistic studio fixture for `--demo` screenshots, CLI smoke, and headless tests.
+    pub fn new_demo() -> SoneEngine {
+        let eps = demo_endpoints()
+        let bus = demo_bus_status()
+        let hfp = BtHfpStatus {
+            guard_enabled: true,
+            bt_a2dp_active: true,
+            bt_hfp_detected: true,
+            hfp_protected: true,
+            bt_device_name: "Sony WH-1000XM5",
+            preferred_mic_id: "usb-shure-mv7",
+            interventions: 2,
+        }
+        let mic_cfg = MicBusConfig {
+            active_source_id: "usb-shure-mv7",
+            secondary_source_id: "usb-elgato-wave3",
+            secondary_mix_gain: 0.0,
+            virtual_mic_sink_id: "sone-virt-mic-01",
+            gain_db: 3.5,
+            soft_muted: false,
+            noise_gate_enabled: true,
+            gate_threshold_db: -42.0,
+            gate_attack_ms: 8,
+            gate_release_ms: 140,
+            sidetone_enabled: false,
+            sidetone_gain: 0.35,
+            sidetone_output_id: "bt-sony-xm5",
+        }
+        let mic_stats = MicBusTelemetry {
+            running: true,
+            input_dbfs: -16.2,
+            output_dbfs: -12.7,
+            gate_open: true,
+            gate_gain_linear: 1.0,
+            soft_mute_gain: 1.0,
+            hot_swap_count: 1,
+            xruns: 0,
+        }
+        return SoneEngine {
+            demo_mode: true,
+            endpoints: move eps,
+            sessions: demo_app_sessions(),
+            bus: bus,
+            hfp: hfp,
+            sync_running: true,
+            sync_source_id: "sone-virt-spk-01",
+            sync_targets: demo_sync_targets(),
+            calib_running: false,
+            calib_bpm: 90,
+            mic_cfg: mic_cfg,
+            mic_stats: mic_stats,
+            profiles: builtin_profiles(),
+            active_profile_id: "dual-bt-cinema",
+            lock_decoupled_mic: true,
+            global_mic_muted: false,
+            remote_running: true,
+            remote_port: 8095,
+            pairing_code: "482917",
+            last_device_gen: 1,
+            epoch: 1,
+            revision: 1,
+            status_banner: "Dual BT Cinema active · A2DP Stereo protected",
+            journal: new_journal(),
+            auth_sessions: SessionManager.create(),
+            hot_swap: MicHotSwapState.create("sone-virt-mic-01", "usb-shure-mv7"),
+            calib: CalibState.create(),
+            route_rules: Vec[AppRouteRule].new(),
+            config_path: "demo_config.json",
+            demo_tick: 0,
+        }
+    }
+
+    pub fn publish_delta(
+        mut self,
+        op_id: String,
+        key: String,
+        payload: String,
+        reliable: bool,
+    ) -> StreamEvent {
+        self.revision = self.revision + 1
+        let cls = if reliable { DeliveryClass.Reliable } else { DeliveryClass.Coalescible }
+        return self.journal.publish(PatchKind.Replace, cls, self.revision, op_id, key, payload)
+    }
+
+    pub fn create_local_session(
+        mut self,
+        device_name: String,
+        principal: String,
+        role: RbacRole,
+        now_ms: i64,
+    ) -> Result[SoneClientSession, ServiceError] {
+        let pair = self.auth_sessions.begin_pairing(device_name, role, now_ms)
+        let tokens = self.auth_sessions.confirm_pairing(pair.pairing_id, pair.code_6digit, principal, now_ms)?
+        let svc = self.auth_sessions.authenticate_access(tokens.access_token, now_ms)?
+        return Ok(SoneClientSession.from_service_session(svc, -1))
+    }
+
+    pub fn create_listener_session(
+        mut self,
+        device_name: String,
+        principal: String,
+        slot_idx: i64,
+        now_ms: i64,
+    ) -> Result[SoneClientSession, ServiceError] {
+        let pair = self.auth_sessions.begin_pairing(device_name, RbacRole.Viewer, now_ms)
+        let tokens = self.auth_sessions.confirm_pairing(pair.pairing_id, pair.code_6digit, principal, now_ms)?
+        let svc = self.auth_sessions.authenticate_access(tokens.access_token, now_ms)?
+        return Ok(SoneClientSession.from_service_session(svc, slot_idx))
+    }
+
+    pub fn begin_phone_pairing(
+        mut self,
+        device_name: String,
+        role: RbacRole,
+        now_ms: i64,
+    ) -> DevicePairing {
+        let p = self.auth_sessions.begin_pairing(device_name, role, now_ms)
+        self.pairing_code = p.code_6digit
+        return p
+    }
+
+    /// Refreshes live endpoints & sessions only when `pal_device_generation()` changes (0% idle polling).
+    @io
+    pub fn refresh_if_changed(mut self) -> bool {
+        if self.demo_mode {
+            return false
+        }
+        let gen = pal_device_generation()
+        if gen == self.last_device_gen {
+            return false
+        }
+        self.last_device_gen = gen
+        self.endpoints = pal_enum_endpoints(FLOW_ALL)
+        self.sessions = pal_enum_app_sessions()
+        self.bus = probe_from_endpoints(self.endpoints.as_slice(), self.bus)
+        let (eval_hfp, should_restore) = evaluate_hfp_guard(self.hfp, self.endpoints.as_slice())
+        self.hfp = eval_hfp
+        if should_restore && byte_len(self.hfp.preferred_mic_id) > 0 {
+            let _ = pal_set_default_endpoint(self.hfp.preferred_mic_id, ROLE_COMMUNICATIONS)
+            self.status_banner = "BT HFP Guard restored desk microphone"
+        }
+        let _ = self.publish_delta("dev-" + fmt_u64(gen), "devices", "refreshed", false)
+        return true
+    }
+
+    /// Polls peak meters only when UI is visible and metering is enabled.
+    @io
+    pub fn poll_meters(mut self) -> void {
+        if self.demo_mode {
+            self.demo_tick = self.demo_tick + 1
+            let phase = builtin.lossy_to[f32](self.demo_tick % 12)
+            let wave: f32 = (phase - 6.0) * 0.015
+            if self.sync_running && self.sync_targets.len() >= 2 {
+                let d0: f32 = -8.4
+                let d1: f32 = 14.2
+                let p0: f32 = -11.4
+                let p1: f32 = -13.1
+                let w20: f32 = wave * 20.0
+                let w18: f32 = wave * 18.0
+                let w12: f32 = wave * 12.0
+                let w10: f32 = wave * 10.0
+                self.sync_targets[0].measured_drift_ppm = d0 + w20
+                self.sync_targets[1].measured_drift_ppm = d1 - w18
+                self.sync_targets[0].peak_dbfs = p0 + w12
+                self.sync_targets[1].peak_dbfs = p1 - w10
+            }
+            return
+        }
+        if !pal_metering_is_enabled() {
+            return
+        }
+        let n = self.endpoints.len()
+        let mut i: i64 = 0
+        while i < n {
+            let pk = pal_get_endpoint_peak(self.endpoints[i].id)
+            self.endpoints[i].peak_l = pk.peak_l
+            self.endpoints[i].peak_r = pk.peak_r
+            self.endpoints[i].peak_dbfs = pk.dbfs
+            i += 1
+        }
+        let (running, stats) = pal_sync_get_stats()
+        self.sync_running = running
+        let m = if stats.len() < self.sync_targets.len() { stats.len() } else { self.sync_targets.len() }
+        let mut j: i64 = 0
+        while j < m {
+            self.sync_targets[j].active = stats[j].active
+            self.sync_targets[j].measured_drift_ppm = stats[j].measured_drift_ppm
+            self.sync_targets[j].asrc_ppm_offset = stats[j].asrc_ppm_offset
+            self.sync_targets[j].buffer_fill_pct = stats[j].buffer_fill_pct
+            self.sync_targets[j].underruns = stats[j].underruns
+            self.sync_targets[j].overruns = stats[j].overruns
+            self.sync_targets[j].peak_dbfs = stats[j].peak_dbfs
+            self.sync_targets[j].callback_us_p99 = stats[j].callback_us_p99
+            j += 1
+        }
+        self.mic_stats = pal_mic_bus_get_stats()
+    }
+
+    @io
+    pub fn set_default_endpoint(mut self, id: String, role_mask: i32) -> Result[bool, String] {
+        let idx = find_endpoint_idx(self.endpoints.as_slice(), id)
+        if idx < 0 {
+            return Err("Audio endpoint not found")
+        }
+        let flow = self.endpoints[idx].flow
+        let eff_mask = effective_role_mask(flow, role_mask, self.lock_decoupled_mic)
+        if !self.demo_mode {
+            let rc = pal_set_default_endpoint(id, eff_mask)
+            if rc != 0 {
+                return Err("OS refused default endpoint switch")
+            }
+        }
+        let n = self.endpoints.len()
+        let mut i: i64 = 0
+        while i < n {
+            if self.endpoints[i].flow == flow {
+                let is_target = self.endpoints[i].id == id
+                if (eff_mask & ROLE_CONSOLE) != 0 {
+                    self.endpoints[i].is_default_console = is_target
+                }
+                if (eff_mask & ROLE_MULTIMEDIA) != 0 {
+                    self.endpoints[i].is_default_multimedia = is_target
+                }
+                if (eff_mask & ROLE_COMMUNICATIONS) != 0 {
+                    self.endpoints[i].is_default_comms = is_target
+                }
+            }
+            i += 1
+        }
+        let (eval_hfp, _) = evaluate_hfp_guard(self.hfp, self.endpoints.as_slice())
+        self.hfp = eval_hfp
+        self.status_banner = "Default set to " + self.endpoints[idx].name
+        let _ = self.publish_delta("def-" + fmt_u64(self.revision), "default_endpoint", id, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_endpoint_volume(mut self, id: String, scalar: f32) -> Result[bool, String] {
+        let idx = find_endpoint_idx(self.endpoints.as_slice(), id)
+        if idx < 0 {
+            return Err("Audio endpoint not found")
+        }
+        let clamped: f32 = if scalar < 0.0 { 0.0 } else if scalar > 1.0 { 1.0 } else { scalar }
+        if !self.demo_mode {
+            let rc = pal_set_endpoint_volume(id, clamped)
+            if rc != 0 {
+                return Err("Failed to set endpoint volume")
+            }
+        }
+        self.endpoints[idx].volume_scalar = clamped
+        let _ = self.publish_delta("vol-" + fmt_u64(self.revision), "endpoint_volume:" + id, fmt_i64(builtin.lossy_to[i64](clamped * 100.0 + 0.5)), false)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_endpoint_mute(mut self, id: String, muted: bool) -> Result[bool, String] {
+        let idx = find_endpoint_idx(self.endpoints.as_slice(), id)
+        if idx < 0 {
+            return Err("Audio endpoint not found")
+        }
+        if !self.demo_mode {
+            let rc = pal_set_endpoint_mute(id, muted)
+            if rc != 0 {
+                return Err("Failed to set endpoint mute")
+            }
+        }
+        self.endpoints[idx].muted = muted
+        let _ = self.publish_delta("mute-" + fmt_u64(self.revision), "endpoint_mute:" + id, if muted { "1" } else { "0" }, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn toggle_global_mic_mute(mut self) -> bool {
+        let next = !self.global_mic_muted
+        self.global_mic_muted = next
+        self.mic_cfg.soft_muted = next
+        self.mic_stats.soft_mute_gain = if next { 0.0 } else { 1.0 }
+        if !self.demo_mode {
+            let _ = pal_mic_bus_apply(false, self.mic_cfg)
+            let mut i: i64 = 0
+            while i < self.endpoints.len() {
+                if self.endpoints[i].flow == FLOW_CAPTURE && !self.endpoints[i].is_hfp_profile {
+                    let _ = pal_set_endpoint_mute(self.endpoints[i].id, next)
+                    self.endpoints[i].muted = next
+                }
+                i += 1
+            }
+            pal_play_chime(if next { CHIME_MUTE_ON } else { CHIME_MUTE_OFF })
+        } else {
+            let mut i: i64 = 0
+            while i < self.endpoints.len() {
+                if self.endpoints[i].flow == FLOW_CAPTURE && !self.endpoints[i].is_hfp_profile {
+                    self.endpoints[i].muted = next
+                }
+                i += 1
+            }
+        }
+        self.status_banner = if next { "Global microphone muted (soft ramp)" } else { "Microphone live" }
+        let _ = self.publish_delta("mmute-" + fmt_u64(self.revision), "global_mic_mute", if next { "1" } else { "0" }, true)
+        return next
+    }
+
+    @io
+    pub fn cycle_favorite_mic(mut self) -> String {
+        let next_id = next_favorite_mic_id(self.endpoints.as_slice(), self.mic_cfg.active_source_id)
+        if byte_len(next_id) > 0 && next_id != self.mic_cfg.active_source_id {
+            let _ = self.hot_swap_mic(next_id)
+            if !self.demo_mode {
+                let _ = pal_set_default_endpoint(next_id, ROLE_DEFAULT_ALL | ROLE_COMMUNICATIONS)
+                pal_play_chime(CHIME_MIC_SWAP)
+            }
+        }
+        return self.mic_cfg.active_source_id
+    }
+
+    @io
+    pub fn set_bt_hfp_guard(mut self, enabled: bool, preferred_mic_id: String) -> Result[bool, String] {
+        let next_hfp = configure_hfp_guard(self.hfp, enabled, preferred_mic_id, self.endpoints.as_slice(), self.demo_mode)?
+        self.hfp = next_hfp
+        self.status_banner = if enabled { "Bluetooth HFP A2DP protection enabled" } else { "Bluetooth HFP protection paused" }
+        let _ = self.publish_delta("hfp-" + fmt_u64(self.revision), "bt_hfp_guard", if enabled { "1" } else { "0" }, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_app_route(mut self, pid: u32, flow: i32, endpoint_id: String) -> Result[bool, String] {
+        let _ = route_app_session(
+            mut self.sessions,
+            self.endpoints.as_slice(),
+            pid,
+            flow,
+            endpoint_id,
+            self.demo_mode,
+        )?
+        upsert_route_rule(mut self.route_rules, pid, "", flow, endpoint_id)
+        self.status_banner = "Updated per-app audio route"
+        let _ = self.publish_delta("route-" + fmt_u64(self.revision), "app_route:" + fmt_u64(builtin.to[u64](pid)), endpoint_id, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_app_volume(mut self, pid: u32, scalar: f32, muted: bool) -> Result[bool, String] {
+        let clamped: f32 = if scalar < 0.0 { 0.0 } else if scalar > 1.0 { 1.0 } else { scalar }
+        let n = self.sessions.len()
+        let mut found = false
+        let mut i: i64 = 0
+        while i < n {
+            if self.sessions[i].pid == pid {
+                self.sessions[i].volume_scalar = clamped
+                self.sessions[i].muted = muted
+                found = true
+            }
+            i += 1
+        }
+        if !found {
+            return Err("Application audio session not found")
+        }
+        if !self.demo_mode {
+            let rc = pal_set_app_volume(pid, clamped, muted)
+            if rc != 0 {
+                return Err("Failed to set application volume")
+            }
+        }
+        let _ = self.publish_delta("appvol-" + fmt_u64(self.revision), "app_volume:" + fmt_u64(builtin.to[u64](pid)), fmt_i64(builtin.lossy_to[i64](clamped * 100.0 + 0.5)), false)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_bus_tier(mut self, tier: i32) -> Result[bool, String] {
+        let next_bus = switch_bus_tier(self.bus, tier, self.demo_mode)?
+        self.bus = next_bus
+        if byte_len(self.bus.virtual_speaker_id) > 0 {
+            self.sync_source_id = self.bus.virtual_speaker_id
+        }
+        if byte_len(self.bus.virtual_mic_id) > 0 {
+            self.mic_cfg.virtual_mic_sink_id = self.bus.virtual_mic_id
+            self.hot_swap.virtual_mic_sink_id = self.bus.virtual_mic_id
+        }
+        self.status_banner = self.bus.status_text
+        let _ = self.publish_delta("bus-" + fmt_u64(self.revision), "bus_tier", fmt_i64(builtin.to[i64](tier)), true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn start_sync(mut self) -> Result[bool, String] {
+        let _ = start_sync_engine(self.bus.active_tier, self.sync_source_id, self.sync_targets.as_slice(), self.demo_mode)?
+        self.sync_running = true
+        let mut i: i64 = 0
+        while i < self.sync_targets.len() {
+            self.sync_targets[i].active = self.sync_targets[i].enabled
+            i += 1
+        }
+        self.status_banner = "Dual-Bluetooth sync running"
+        let _ = self.publish_delta("sync-on-" + fmt_u64(self.revision), "sync_running", "1", true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn stop_sync(mut self) -> void {
+        stop_sync_engine(self.demo_mode)
+        self.sync_running = false
+        let mut i: i64 = 0
+        while i < self.sync_targets.len() {
+            self.sync_targets[i].active = false
+            i += 1
+        }
+        self.status_banner = "Dual-Bluetooth sync stopped"
+        let _ = self.publish_delta("sync-off-" + fmt_u64(self.revision), "sync_running", "0", true)
+    }
+
+    @io
+    pub fn update_sync_target(
+        mut self,
+        slot_idx: i64,
+        gain: f32,
+        muted: bool,
+        delay_ms: f32,
+        asrc: bool,
+    ) -> Result[bool, String] {
+        let _ = apply_sync_target_update(
+            mut self.sync_targets,
+            slot_idx,
+            gain,
+            muted,
+            delay_ms,
+            asrc,
+            self.sync_running,
+            self.demo_mode,
+        )?
+        let payload = "slot=" + fmt_i64(slot_idx) +
+                      ",delay_ms=" + fmt_i64(builtin.lossy_to[i64](clamp_delay_ms(delay_ms) + 0.5)) +
+                      ",gain_pct=" + fmt_i64(builtin.lossy_to[i64](clamp_gain_scalar(gain) * 100.0 + 0.5)) +
+                      ",muted=" + (if muted { "1" } else { "0" })
+        let _ = self.publish_delta("st-" + fmt_u64(self.revision), "sync_target:" + fmt_i64(slot_idx), payload, false)
+        return Ok(true)
+    }
+
+    @io
+    pub fn set_sync_master_volume(mut self, master_gain: f32) -> Result[bool, String] {
+        apply_master_volume_proportional(mut self.sync_targets, master_gain)
+        if !self.demo_mode && self.sync_running {
+            let mut i: i64 = 0
+            while i < self.sync_targets.len() {
+                let t = self.sync_targets[i]
+                let _ = self.update_sync_target(i, t.gain_scalar, t.muted, t.delay_ms, t.asrc_enabled)
+                i += 1
+            }
+        } else {
+            let _ = self.publish_delta("smv-" + fmt_u64(self.revision), "sync_master_volume", fmt_i64(builtin.lossy_to[i64](clamp_gain_scalar(master_gain) * 100.0 + 0.5)), false)
+        }
+        return Ok(true)
+    }
+
+    @io
+    pub fn toggle_calib_pulse(mut self, bpm: u32) -> Result[bool, String] {
+        let want_start = !self.calib_running
+        let safe_bpm = set_calib_pulse(want_start, bpm, 0.45, 0x3, self.demo_mode)?
+        self.calib_running = want_start
+        self.calib_bpm = safe_bpm
+        self.calib.running = want_start
+        self.calib.bpm = safe_bpm
+        self.status_banner = if want_start {
+            "Calibration pulse active (" + fmt_u64(builtin.to[u64](safe_bpm)) + " BPM)"
+        } else {
+            "Calibration pulse stopped"
+        }
+        let _ = self.publish_delta("cal-" + fmt_u64(self.revision), "calib_pulse", if want_start { fmt_u64(builtin.to[u64](safe_bpm)) } else { "0" }, true)
+        return Ok(want_start)
+    }
+
+    @io
+    pub fn apply_mic_dsp(mut self, cfg: MicBusConfig) -> Result[bool, String] {
+        let safe_cfg = clamp_mic_cfg(cfg)
+        if !self.demo_mode {
+            let rc = pal_mic_bus_apply(true, safe_cfg)
+            if rc != 0 {
+                return Err("Failed to apply Virtual Mic DSP settings")
+            }
+        }
+        self.mic_cfg = safe_cfg
+        self.global_mic_muted = safe_cfg.soft_muted
+        self.mic_stats.soft_mute_gain = if safe_cfg.soft_muted { 0.0 } else { 1.0 }
+        self.status_banner = "Virtual Mic DSP updated"
+        let _ = self.publish_delta("dsp-" + fmt_u64(self.revision), "mic_dsp", if safe_cfg.soft_muted { "muted" } else { "live" }, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn hot_swap_mic(mut self, new_source_id: String) -> Result[bool, String] {
+        let idx = find_endpoint_idx(self.endpoints.as_slice(), new_source_id)
+        if idx < 0 {
+            return Err("Microphone endpoint not found")
+        }
+        if self.endpoints[idx].flow != FLOW_CAPTURE {
+            return Err("Selected endpoint is not a capture microphone")
+        }
+        let swapped = self.hot_swap.swap_now(new_source_id)?
+        if !swapped {
+            return Ok(false)
+        }
+        self.mic_cfg.active_source_id = new_source_id
+        self.mic_stats.hot_swap_count = self.hot_swap.swap_count
+        if !self.demo_mode {
+            let rc = pal_mic_bus_apply(true, self.mic_cfg)
+            if rc != 0 {
+                return Err("Failed to hot-swap microphone source")
+            }
+        }
+        self.status_banner = "Mic hot-swapped to " + self.endpoints[idx].name + " (0 dropped handles)"
+        let _ = self.publish_delta("swap-" + fmt_u64(self.revision), "mic_source", new_source_id, true)
+        return Ok(true)
+    }
+
+    @io
+    pub fn apply_profile(mut self, profile_id: String) -> Result[bool, String] {
+        let idx = find_profile_idx(self.profiles.as_slice(), profile_id)
+        if idx < 0 {
+            return Err("Audio profile not found")
+        }
+        let prof = self.profiles[idx]
+        self.active_profile_id = prof.id
+        self.lock_decoupled_mic = prof.lock_decoupled_mic
+        self.hfp.guard_enabled = prof.bt_hfp_guard
+
+        if byte_len(prof.default_speaker_id) > 0 && find_endpoint_idx(self.endpoints.as_slice(), prof.default_speaker_id) >= 0 {
+            let _ = self.set_default_endpoint(prof.default_speaker_id, ROLE_CONSOLE | ROLE_MULTIMEDIA)
+        }
+        if byte_len(prof.default_mic_id) > 0 && find_endpoint_idx(self.endpoints.as_slice(), prof.default_mic_id) >= 0 {
+            if !self.endpoints[find_endpoint_idx(self.endpoints.as_slice(), prof.default_mic_id)].is_virtual_cable {
+                self.hfp.preferred_mic_id = prof.default_mic_id
+            }
+            let _ = self.hot_swap_mic(prof.default_mic_id)
+        }
+        if prof.sync_enabled {
+            if byte_len(prof.sync_target_a_id) > 0 && self.sync_targets.len() >= 1 {
+                self.sync_targets[0].endpoint_id = prof.sync_target_a_id
+                self.sync_targets[0].enabled = true
+                self.sync_targets[0].delay_ms = clamp_delay_ms(prof.sync_target_a_delay_ms)
+                self.sync_targets[0].buffer_fill_pct = delay_ms_to_watermark_pct(prof.sync_target_a_delay_ms)
+            }
+            if byte_len(prof.sync_target_b_id) > 0 && self.sync_targets.len() >= 2 {
+                self.sync_targets[1].endpoint_id = prof.sync_target_b_id
+                self.sync_targets[1].enabled = true
+                self.sync_targets[1].delay_ms = clamp_delay_ms(prof.sync_target_b_delay_ms)
+                self.sync_targets[1].buffer_fill_pct = delay_ms_to_watermark_pct(prof.sync_target_b_delay_ms)
+            }
+            let _ = self.start_sync()
+        } else {
+            self.stop_sync()
+        }
+        if !self.demo_mode {
+            pal_play_chime(CHIME_PROFILE)
+        }
+        self.status_banner = "Profile active: " + prof.name
+        let _ = self.publish_delta("prof-" + fmt_u64(self.revision), "active_profile", prof.id, true)
+        return Ok(true)
+    }
+
+    pub fn config_state(self) -> SoneConfigState {
+        let mut fav_b = std.fmt.Buf.with_capacity(128)
+        let mut count: i64 = 0
+        let mut i: i64 = 0
+        while i < self.endpoints.len() {
+            if self.endpoints[i].flow == FLOW_CAPTURE && self.endpoints[i].is_favorite {
+                if count > 0 { fav_b.push_str("\t") }
+                fav_b.push_str(self.endpoints[i].id)
+                count += 1
+            }
+            i += 1
+        }
+        let d_a = if self.sync_targets.len() >= 1 { self.sync_targets[0].delay_ms } else { 0.0 }
+        let d_b = if self.sync_targets.len() >= 2 { self.sync_targets[1].delay_ms } else { 0.0 }
+        return SoneConfigState {
+            active_profile_id: self.active_profile_id,
+            preferred_bus_tier: self.bus.active_tier,
+            lock_decoupled_mic: self.lock_decoupled_mic,
+            bt_hfp_guard: self.hfp.guard_enabled,
+            preferred_mic_id: self.hfp.preferred_mic_id,
+            favorite_mics_tsv: fav_b.finish(),
+            sync_target_a_delay_ms: d_a,
+            sync_target_b_delay_ms: d_b,
+            global_mic_muted: self.global_mic_muted,
+        }
+    }
+
+    @io
+    pub fn save_config(self, path: String) -> bool {
+        let target = if byte_len(path) > 0 { path } else { self.config_path }
+        return save_config_to_path(target, self.config_state(), self.profiles.as_slice())
+    }
+
+    @io
+    pub fn load_config(mut self, path: String) -> void {
+        let target = if byte_len(path) > 0 { path } else { self.config_path }
+        let (cfg, profiles) = load_config_from_path(target)
+        self.profiles = move profiles
+        self.active_profile_id = cfg.active_profile_id
+        self.lock_decoupled_mic = cfg.lock_decoupled_mic
+        self.hfp.guard_enabled = cfg.bt_hfp_guard
+        if byte_len(cfg.preferred_mic_id) > 0 {
+            self.hfp.preferred_mic_id = cfg.preferred_mic_id
+        }
+        if self.sync_targets.len() >= 1 {
+            self.sync_targets[0].delay_ms = clamp_delay_ms(cfg.sync_target_a_delay_ms)
+        }
+        if self.sync_targets.len() >= 2 {
+            self.sync_targets[1].delay_ms = clamp_delay_ms(cfg.sync_target_b_delay_ms)
+        }
+        self.global_mic_muted = cfg.global_mic_muted
+        self.mic_cfg.soft_muted = cfg.global_mic_muted
+    }
+}

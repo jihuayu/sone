@@ -1,0 +1,1020 @@
+//! Sone L4 Native Desktop Application Shell (`x.ui.window_shell`).
+//!
+//! Features:
+//!   - True 0% idle CPU via `wait_events(win, WAIT_INFINITE_MS)` when settled
+//!   - Event-driven Core Audio updates via `engine.refresh_if_changed()`
+//!   - Auto-pauses live dBFS metering when minimized/hidden
+//!   - Strictly <= 3 sidebar micro-widgets (`C108`) on a 20px optical vertical spine
+//!   - Keyboard navigation (`Ctrl+K`, `1/2/3`, `M`, `Esc`)
+//!   - Headless `--screenshot <path> --width 1440 --height 900` capture
+package x.sone.ui.app
+
+import std.fmt.{fmt_i64}
+import std.text.{byte_at, byte_len}
+import x.infra.render.tape_pal.{pal_replay_tape_rgba}
+import x.pal.sys.{kova_pal_calloc, kova_pal_free, sb_byte, sb_finish, sb_new}
+import x.sone.model.engine.{SoneEngine}
+import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_DEFAULT_ALL}
+import x.sone.ui.layout.{
+    NAV_COUNT, SIDEBAR_W, SPINE_X, TOOLBAR_COUNT, SoneLayout,
+    compute_layout, hit_toolbar_btn, nav_item_rect, rect_contains, toolbar_btn_rect,
+}
+import x.sone.ui.motion.{SoneMotion, TOAST_INFO, TOAST_SUCCESS, TOAST_WARNING}
+import x.sone.ui.overlays.{
+    IntentAssets, build_palette_items, hit_test_onboarding, hit_test_palette_overlay,
+    hit_test_tray_popover, onboarding_intent_target, paint_command_palette_overlay,
+    paint_onboarding_overlay, paint_routing_dropdown_menu, paint_sidebar_toast,
+    paint_toolbar_tooltip, paint_tray_popover_overlay,
+}
+import x.sone.ui.theme.{SoneTheme, paint_concentric_pill, paint_sone_logo}
+import x.sone.ui.views_routing.{hit_test_routing_view, paint_routing_view}
+import x.sone.ui.views_studio.{hit_test_studio_view, paint_studio_view}
+import x.sone.ui.views_sync.{hit_test_sync_view, paint_sync_view}
+import x.ui.{SurfaceRect}
+import x.ui.image_cache.{Image, register_file, release}
+import x.ui.kit.vector_icons.{IconId, paint_icon}
+import x.ui.math_util.{clamp01_f32, min_f32}
+import x.ui.paint.{Affine2D, Paint, Painter, RRect}
+import x.ui.shadcn.components.{bounds, label_width, paint_label}
+import x.ui.shadcn.craft.{SubmenuAimState, ToolbarTooltipGroup}
+import x.ui.shadcn.sidebar_widgets.{
+    paint_discrete_tick_bar, paint_inline_waveform, paint_sidebar_inline_switch,
+}
+import x.ui.shadcn.theme.{alpha_tint}
+import x.ui.tray_flyout.{TrayFlyoutAction, TrayFlyoutConfig, TrayFlyoutHost, TrayFlyoutState}
+import x.ui.window_shell.{
+    WIN_BACKDROP_ACRYLIC, WIN_CURSOR_DEFAULT, WIN_CURSOR_POINTER, WIN_EV_CLOSE, WIN_EV_FOCUS,
+    WIN_EV_KEYDOWN, WIN_EV_MOUSE_DOWN, WIN_EV_MOUSE_LEAVE, WIN_EV_MOUSE_MOVE, WIN_EV_MOUSE_UP,
+    WIN_EV_NONE, WIN_EV_RESIZE, WIN_EV_TEXT, WIN_EV_TRAY_CLICK, WIN_EV_TRAY_DBLCLICK,
+    WIN_EV_TRAY_RCLICK, WIN_MOD_CTRL, WIN_MOUSE_LEFT, WIN_VKEY_BACKSPACE, WIN_VKEY_DOWN,
+    WIN_VKEY_ENTER, WIN_VKEY_ESC, WIN_VKEY_UP, WinEventC, create, destroy, has_events,
+    kova_win_monotonic_ms, kova_win_present_rgba_dirty, kova_win_set_cursor,
+    poll_event, poll_resize, supported, sync_generic_chrome, system_reduced_motion,
+    wait_events, win_save_png,
+}
+
+pub const VIEW_STUDIO: i32 = 0
+pub const VIEW_SYNC: i32 = 1
+pub const VIEW_ROUTING: i32 = 2
+
+pub struct SoneAppConfig {
+    pub title: String = "Sone — Studio Audio Control",
+    pub width_px: u32 = 1440,
+    pub height_px: u32 = 900,
+    pub demo: bool = false,
+    pub light_mode: bool = false,
+    pub reduced_motion: bool = false,
+    pub view: String = "studio",
+    pub show_palette: bool = false,
+    pub show_popover: bool = false,
+    pub show_onboarding: bool = false,
+    pub onboarding_intent: String = "dual_cinema",
+    pub onboarding_step: i32 = 0,
+    pub smoke: bool = false,
+    pub auto_exit_ms: u64 = 0,
+    pub screenshot_path: String = "",
+}
+
+pub struct SoneRunStats {
+    pub frames_rendered: u64 = 0,
+    pub idle_skips: u64 = 0,
+    pub endpoint_count: i64 = 0,
+    pub screenshot_saved: bool = false,
+}
+
+pub struct SoneApp {
+    pub active_view: i32 = VIEW_STUDIO,
+    pub is_dark: bool = true,
+    pub palette_open: bool = false,
+    pub palette_query: String = "",
+    pub palette_sel: i64 = 0,
+    pub palette_hover: i64 = -1,
+    pub popover_open: bool = false,
+    pub onboarding_open: bool = false,
+    pub onboarding_step: i32 = 0,
+    pub onboarding_intent: String = "dual_cinema",
+    pub intent_assets: IntentAssets = IntentAssets {},
+    pub dropdown_app_idx: i64 = -1,
+    pub dropdown_anchor: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub dropdown_menu_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub dropdown_hover: i64 = -1,
+    pub hover_kind: String = "",
+    pub hover_idx: i64 = -1,
+    pub dragging_kind: String = "",
+    pub dragging_idx: i64 = -1,
+    pub tooltip: ToolbarTooltipGroup = ToolbarTooltipGroup {},
+    pub aim_guard: SubmenuAimState = SubmenuAimState {},
+}
+
+// Keep full studio ergonomics on 125%–150% DPI displays without horizontal cramping.
+fn canvas_scale(w_px: u32, h_px: u32, dpi: f32) -> f32 {
+    let target_w: f32 = 1380.0
+    let target_h: f32 = 860.0
+    let fit_w = builtin.lossy_to[f32](w_px) / target_w
+    let fit_h = builtin.lossy_to[f32](h_px) / target_h
+    let z = min_f32(dpi, min_f32(fit_w, fit_h))
+    return if z > 0.5 { z } else { 1.0 }
+}
+
+@io
+fn try_load_illustration(name: String) -> Option[Image] {
+    let p1 = "assets/illustrations/" + name
+    if let Some(im) = register_file(p1) { return Some(im) }
+    let p2 = "../assets/illustrations/" + name
+    if let Some(im) = register_file(p2) { return Some(im) }
+    let p3 = "../../assets/illustrations/" + name
+    return register_file(p3)
+}
+
+@io
+fn load_intent_assets() -> (IntentAssets, Option[Image], Option[Image], Option[Image], Option[Image]) {
+    let im_q = try_load_illustration("intent_quick_switch.png")
+    let im_d = try_load_illustration("intent_dual_cinema.png")
+    let im_v = try_load_illustration("intent_virtual_mic.png")
+    let im_a = try_load_illustration("intent_app_routing.png")
+    let assets = IntentAssets {
+        quick_switch_id: match im_q { Some(im) => im.id, None => 0 },
+        dual_cinema_id: match im_d { Some(im) => im.id, None => 0 },
+        virtual_mic_id: match im_v { Some(im) => im.id, None => 0 },
+        app_routing_id: match im_a { Some(im) => im.id, None => 0 },
+    }
+    return (assets, im_q, im_d, im_v, im_a)
+}
+
+fn parse_view_name(v: String) -> i32 {
+    if v == "sync" || v == "dual" { return VIEW_SYNC }
+    if v == "routing" || v == "apps" || v == "mic" { return VIEW_ROUTING }
+    return VIEW_STUDIO
+}
+
+fn extract_utf8(ev: WinEventC) -> String {
+    let n = builtin.to[i64](ev.utf8_len)
+    if n <= 0 { return "" }
+    let limit = if n > 64 { 64 } else { n }
+    let sb = sb_new()
+    let mut i: i64 = 0
+    while i < limit {
+        let b = ev.utf8_bytes[i as usize]
+        if b >= 32 { sb_byte(sb, b) }
+        i = i + 1
+    }
+    return sb_finish(sb)
+}
+
+fn pop_utf8(s: String) -> String {
+    let n = byte_len(s)
+    if n <= 0 { return "" }
+    let mut end = n - 1
+    while end > 0 && (byte_at(s, end) & 0xc0) == 0x80 { end = end - 1 }
+    if end <= 0 { return "" }
+    let sb = sb_new()
+    let mut i: i64 = 0
+    while i < end {
+        sb_byte(sb, builtin.truncate[u8](byte_at(s, i)))
+        i = i + 1
+    }
+    return sb_finish(sb)
+}
+
+fn paint_shell_and_views(
+    mut p: Painter,
+    t: SoneTheme,
+    lay: SoneLayout,
+    app: SoneApp,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    dpi: f32,
+) -> SurfaceRect {
+    // 1) Main stage background (luminance step separates sidebar vs canvas — C101/De-Line)
+    p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(t.canvas_bg))
+    p.draw_rect(lay.sidebar_rect, Paint.fill(t.sidebar_bg))
+    // Ultra-subtle single hairline divider between sidebar & stage
+    p.draw_rect(bounds(SIDEBAR_W, 0.0, 1.0, lay.h), Paint.fill(t.hairline))
+
+    // 2) Optical Vertical Spine Sidebar (SPINE_X = 20px)
+    paint_sone_logo(mut p, t, SPINE_X, 29.0, 22.0, dpi)
+    paint_label(mut p, SPINE_X + 30.0, 29.0, "Sone", 17.5, t.primary_text, true)
+
+    let nav_titles: [3]String = ["Studio", "Dual-BT sync", "Mic bus & apps"]
+    let nav_icons: [3]IconId = [IconId.Sliders, IconId.Activity, IconId.Network]
+    let mut ni: i64 = 0
+    while ni < NAV_COUNT {
+        let nr = nav_item_rect(ni)
+        let active = app.active_view == builtin.truncate[i32](ni)
+        let hov = app.hover_kind == "nav" && app.hover_idx == ni
+        paint_concentric_pill(mut p, t, nr, 12.0, 2.0, active, hov, 0, dpi)
+        let fg = if active { t.primary_text } else if hov { t.primary_text } else { t.icon_text }
+        paint_icon(mut p, nav_icons[ni], SPINE_X + 2.0, nr.y + 12.0, 16.0, fg, dpi)
+        paint_label(mut p, SPINE_X + 28.0, nr.y + 20.0, nav_titles[ni], 13.0, fg, active)
+        ni = ni + 1
+    }
+
+    // Spring-gliding active nav indicator lip
+    let pill_y = if motion.nav_pill_init { motion.nav_pill_y } else { nav_item_rect(builtin.to[i64](app.active_view)).y }
+    p.draw_rrect(RRect.uniform(bounds(6.0, pill_y + 10.0, 3.0, 20.0), 1.5), Paint.fill(t.accent_live))
+
+    // Sidebar Micro-Widget 1 (C108): Active Output Live Inline Waveform
+    let wr = lay.wave_widget_rect
+    p.draw_rrect(RRect.uniform(wr, 10.0), Paint.fill(if t.is_dark { 0xffffff07 } else { 0x09090b05 }))
+    paint_label(mut p, wr.x + 12.0, wr.y + 14.0, if engine.sync_running { "Live fan-out" } else { "Output signal" }, 10.5, t.meta_text, false)
+    let w_dot = if engine.sync_running { t.accent_live } else { t.meta_text }
+    p.draw_circle(wr.x + wr.w - 14.0, wr.y + 14.0, 2.8, Paint.fill(w_dot))
+    paint_inline_waveform(mut p, t.base, bounds(wr.x + 12.0, wr.y + 26.0, wr.w - 24.0, 20.0), motion.output_wave, t.accent_live, dpi)
+
+    // Sidebar Micro-Widget 2 (C108): 38-Tick Mechanical Sync Buffer Health Gauge
+    let tr = lay.tick_widget_rect
+    let avg_fill = if engine.sync_targets.len() > 0 { engine.sync_targets[0].buffer_fill_pct } else { 50.0 }
+    paint_label(mut p, tr.x + 4.0, tr.y + 10.0, "Sync buffer health", 10.5, t.meta_text, false)
+    let fill_lbl = fmt_i64(builtin.lossy_to[i64](avg_fill + 0.5)) + "%"
+    paint_label(mut p, tr.x + tr.w - 4.0 - label_width(fill_lbl, 10.5, true), tr.y + 10.0, fill_lbl, 10.5, t.icon_text, true)
+    paint_discrete_tick_bar(mut p, t.base, bounds(tr.x + 4.0, tr.y + 22.0, tr.w - 8.0, 16.0), clamp01_f32(avg_fill / 100.0), 38, t.accent_bt, dpi)
+
+    // Sidebar Micro-Widget 3 (C108): Inline High-Frequency Switches
+    paint_sidebar_inline_switch(
+        mut p, t.base, lay.hfp_switch_rect, IconId.Lock, "BT HFP Guard",
+        motion.hfp_switch, app.hover_kind == "sw_hfp", t.accent_bt, dpi,
+    )
+    paint_sidebar_inline_switch(
+        mut p, t.base, lay.remote_switch_rect, IconId.Network, "Phone Remote",
+        motion.remote_switch, app.hover_kind == "sw_remote", t.accent_live, dpi,
+    )
+
+    // Quiet sidebar-anchored bottom toast
+    paint_sidebar_toast(mut p, t, lay, motion, dpi)
+
+    // 3) Calm Top Bar (Breadcrumb + Search Trigger + 0px flush ToolbarTooltipGroup)
+    let tcy = lay.topbar_rect.y + lay.topbar_rect.h * 0.5
+    let bc_x = lay.content_rect.x
+    paint_label(mut p, bc_x, tcy, "Sone", 13.5, t.meta_text, false)
+    paint_label(mut p, bc_x + 38.0, tcy, "/", 13.5, t.meta_text, false)
+    let active_title = nav_titles[builtin.to[i64](app.active_view)]
+    paint_label(mut p, bc_x + 50.0, tcy, active_title, 15.0, t.primary_text, true)
+
+    // Command palette search trigger (quiet translucent pill, bare Ctrl+K hint — C105)
+    let sr = lay.search_trigger_rect
+    p.draw_rrect(RRect.uniform(sr, 9.0), Paint.fill(if app.hover_kind == "search" { t.active_fill } else { t.hover_fill }))
+    paint_icon(mut p, IconId.Search, sr.x + 11.0, sr.y + 8.0, 16.0, t.icon_text, dpi)
+    paint_label(mut p, sr.x + 34.0, sr.y + 16.0, "Jump to...", 12.0, t.meta_text, false)
+    let sc_w = label_width("Ctrl+K", 11.0, false)
+    paint_label(mut p, sr.x + sr.w - 12.0 - sc_w, sr.y + 16.0, "Ctrl+K", 11.0, t.meta_text, false)
+
+    // Flush 0px-gap 36x36 toolbar icon strip
+    let tb_icons: [5]IconId = [
+        if t.is_dark { IconId.Sun } else { IconId.Moon },
+        IconId.Activity,
+        IconId.Command,
+        IconId.Settings,
+        IconId.Network,
+    ]
+    let mut bi: i64 = 0
+    while bi < TOOLBAR_COUNT {
+        let br = toolbar_btn_rect(lay, bi)
+        let is_active = (bi == 1 && engine.calib_running) || (bi == 2 && app.popover_open) || (bi == 3 && app.onboarding_open) || (bi == 4 && engine.remote_running)
+        let is_hov = app.hover_kind == "toolbar" && app.hover_idx == bi
+        if is_active || is_hov {
+            p.draw_rrect(RRect.uniform(bounds(br.x + 2.0, br.y + 2.0, br.w - 4.0, br.h - 4.0), 8.0), Paint.fill(if is_active { alpha_tint(t.accent_bt, 30) } else { t.hover_fill }))
+        }
+        let ic_col = if is_active { t.accent_bt } else if is_hov { t.primary_text } else { t.icon_text }
+        paint_icon(mut p, tb_icons[bi], br.x + 10.0, br.y + 10.0, 16.0, ic_col, dpi)
+        bi = bi + 1
+    }
+
+    // 4) Active Content View
+    let mut menu_rect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if app.active_view == VIEW_STUDIO {
+        paint_studio_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+    } else if app.active_view == VIEW_SYNC {
+        paint_sync_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+    } else {
+        paint_routing_view(mut p, t, lay, engine, app.hover_kind, app.hover_idx, app.dropdown_app_idx, dpi)
+        if app.dropdown_app_idx >= 0 && app.dropdown_app_idx < engine.sessions.len() {
+            menu_rect = paint_routing_dropdown_menu(
+                mut p, t, app.dropdown_anchor, engine,
+                engine.sessions[app.dropdown_app_idx].render_endpoint_id,
+                app.dropdown_hover, dpi,
+            )
+        }
+    }
+
+    // 5) Overlays (Command Palette, Tray Quick-Switch Popover, Onboarding Wizard, Tooltips)
+    if app.palette_open {
+        paint_command_palette_overlay(mut p, t, lay, engine, app.palette_query, app.palette_sel, app.palette_hover, dpi)
+    } else if app.popover_open {
+        paint_tray_popover_overlay(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+    } else if app.onboarding_open {
+        paint_onboarding_overlay(mut p, t, lay, engine, app.onboarding_step, app.onboarding_intent, app.intent_assets, dpi)
+    } else {
+        paint_toolbar_tooltip(mut p, t, lay, app.tooltip, dpi)
+    }
+
+    return menu_rect
+}
+
+fn render_frame(
+    app: SoneApp,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    lay: SoneLayout,
+    fb_ptr: usize,
+    fb_w: u32,
+    fb_h: u32,
+    scale: f32,
+) -> (bool, SurfaceRect) {
+    if fb_ptr == 0 || fb_w == 0 || fb_h == 0 {
+        return (false, SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    }
+    let sc = if scale > 0.25 { scale } else { 1.0 }
+    let mut p = Painter.create(builtin.lossy_to[f32](fb_w), builtin.lossy_to[f32](fb_h)) catch {
+        return (false, SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    }
+    p.save_transform(Affine2D.scale(sc, sc))
+    let theme = SoneTheme.from_dark(app.is_dark)
+    let menu_r = paint_shell_and_views(mut p, theme, lay, app, engine, motion, sc)
+    if p.restore_transform().is_err() {
+        return (false, menu_r)
+    }
+    let rec = p.finish() catch { return (false, menu_r) }
+    let tape = rec.into_tape_bytes() catch { return (false, menu_r) }
+    let slice = tape.as_slice()
+    if slice.len() <= 0 { return (false, menu_r) }
+    let ok = pal_replay_tape_rgba(
+        fb_ptr, fb_w, fb_h, fb_w * 4,
+        builtin.addr(slice.as_ptr()), builtin.lossy_to[usize](slice.len()),
+        0, 0, 0, 0, false,
+    )
+    return (ok, menu_r)
+}
+
+fn render_flyout_frame(
+    app: SoneApp,
+    engine: SoneEngine,
+    motion: SoneMotion,
+    fb_ptr: usize,
+    fb_w: u32,
+    fb_h: u32,
+) -> bool {
+    if fb_ptr == 0 || fb_w == 0 || fb_h == 0 { return false }
+    let w = builtin.lossy_to[f32](fb_w)
+    let h = builtin.lossy_to[f32](fb_h)
+    let mut p = Painter.create(w, h) catch { return false }
+    let theme = SoneTheme.from_dark(app.is_dark)
+    let mut fly_lay = compute_layout(w, h)
+    fly_lay.popover_rect = bounds(0.0, 0.0, w, h)
+    paint_tray_popover_overlay(mut p, theme, fly_lay, engine, motion, "", -1, 1.0)
+    let rec = p.finish() catch { return false }
+    let tape = rec.into_tape_bytes() catch { return false }
+    let slice = tape.as_slice()
+    if slice.len() <= 0 { return false }
+    return pal_replay_tape_rgba(
+        fb_ptr, fb_w, fb_h, fb_w * 4,
+        builtin.addr(slice.as_ptr()), builtin.lossy_to[usize](slice.len()),
+        0, 0, 0, 0, false,
+    )
+}
+
+@io
+fn execute_palette_choice(mut app: SoneApp, mut engine: SoneEngine, mut motion: SoneMotion, idx: i64, now_ms: u64) -> void {
+    let t = SoneTheme.from_dark(app.is_dark)
+    let items = build_palette_items(engine, t, app.palette_query)
+    if idx < 0 || idx >= items.len() { return }
+    let chosen = items[idx]
+    if chosen.title == "Mute global microphone" || chosen.title == "Unmute global microphone" {
+        let muted = engine.toggle_global_mic_mute()
+        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+    } else if chosen.title == "Cycle favorite microphone" {
+        let name = engine.cycle_favorite_mic()
+        motion.push_toast(TOAST_SUCCESS, "Switched mic to " + name, now_ms)
+    } else if chosen.title == "Start Dual-Bluetooth sync" || chosen.title == "Stop Dual-Bluetooth sync" {
+        if engine.sync_running {
+            engine.stop_sync()
+            motion.push_toast(TOAST_INFO, "Dual-BT sync stopped", now_ms)
+        } else {
+            let _ = engine.start_sync()
+            motion.push_toast(TOAST_SUCCESS, "Dual-BT sync started", now_ms)
+        }
+    } else {
+        let mut i: i64 = 0
+        while i < engine.endpoints.len() {
+            if engine.endpoints[i].name == chosen.title {
+                let _ = engine.set_default_endpoint(engine.endpoints[i].id, ROLE_DEFAULT_ALL)
+                motion.push_toast(TOAST_SUCCESS, "Default set: " + chosen.title, now_ms)
+                break
+            }
+            i = i + 1
+        }
+    }
+    app.palette_open = false
+    app.palette_query = ""
+}
+
+@io
+pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
+    if !supported() {
+        return Err("Native window shell is not supported on this platform")
+    }
+    let mut fb_w: u32 = if cfg.width_px >= 640 { cfg.width_px } else { 1440 }
+    let mut fb_h: u32 = if cfg.height_px >= 480 { cfg.height_px } else { 900 }
+    let mut scale: f32 = 1.0
+
+    let win = create(cfg.title, fb_w, fb_h)
+    if win == 0 { return Err("Failed to create Sone desktop window") }
+
+    let mut engine = if cfg.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+    let (loaded_assets, im_q, im_d, im_v, im_a) = load_intent_assets()
+    let mut app = SoneApp {
+        active_view: parse_view_name(cfg.view),
+        is_dark: !cfg.light_mode,
+        palette_open: cfg.show_palette,
+        popover_open: cfg.show_popover,
+        onboarding_open: cfg.show_onboarding,
+        onboarding_step: cfg.onboarding_step,
+        onboarding_intent: if cfg.onboarding_intent == "" { "dual_cinema" } else { cfg.onboarding_intent },
+        intent_assets: loaded_assets,
+    }
+
+    let delay_a: i64 = if engine.sync_targets.len() > 0 { builtin.lossy_to[i64](engine.sync_targets[0].delay_ms + 0.5) } else { 0 }
+    let delay_b: i64 = if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 }
+    let mut motion = SoneMotion.new(
+        cfg.reduced_motion || system_reduced_motion(),
+        engine.hfp.guard_enabled,
+        engine.remote_running,
+        delay_a,
+        delay_b,
+    )
+    if cfg.demo {
+        motion.seed_demo_wave()
+        motion.meter_a_l = 0.68
+        motion.meter_a_r = 0.62
+        motion.meter_b_l = 0.64
+        motion.meter_b_r = 0.58
+        motion.mic_in_peak = 0.52
+        motion.mic_out_peak = 0.60
+    }
+
+    let mut fb_ptr: usize = unsafe { kova_pal_calloc(builtin.to[usize](fb_w) * builtin.to[usize](fb_h), 4) }
+    if fb_ptr == 0 {
+        destroy(win)
+        return Err("Failed to allocate framebuffer")
+    }
+
+    let mut zoom = canvas_scale(fb_w, fb_h, scale)
+    let mut lay = compute_layout(builtin.lossy_to[f32](fb_w) / zoom, builtin.lossy_to[f32](fb_h) / zoom)
+    motion.retarget_nav(nav_item_rect(builtin.to[i64](app.active_view)).y, true)
+
+    // Native Windows 11 System Tray + Borderless Acrylic Flyout (skip in headless screenshot mode)
+    let use_live_tray = byte_len(cfg.screenshot_path) == 0 && !cfg.smoke
+    let mut tray_host = if use_live_tray {
+        TrayFlyoutHost.create(
+            win,
+            TrayFlyoutConfig {
+                tooltip: "Sone Audio",
+                flyout_title: "Sone Quick",
+                flyout_width_px: 360,
+                flyout_height_px: 520,
+                backdrop_kind: WIN_BACKDROP_ACRYLIC,
+                dark_mode: app.is_dark,
+                close_to_tray: true,
+                blur_debounce_ms: 220,
+            },
+            0, 0, 0,
+        )
+    } else {
+        TrayFlyoutHost { state: TrayFlyoutState.new(TrayFlyoutConfig {}) }
+    }
+    let fly_w: u32 = 360
+    let fly_h: u32 = 520
+    let fly_fb_ptr: usize = if use_live_tray && tray_host.flyout_win != 0 {
+        unsafe { kova_pal_calloc(builtin.to[usize](fly_w) * builtin.to[usize](fly_h), 4) }
+    } else {
+        0
+    }
+    let mut fly_dirty = true
+    let mut fly_lay = compute_layout(builtin.lossy_to[f32](fly_w), builtin.lossy_to[f32](fly_h))
+    fly_lay.popover_rect = bounds(0.0, 0.0, builtin.lossy_to[f32](fly_w), builtin.lossy_to[f32](fly_h))
+
+    let mut stats = SoneRunStats { endpoint_count: engine.endpoints.len() }
+    let start_ms = unsafe { kova_win_monotonic_ms() }
+    let mut last_frame_ms = start_ms
+    let mut dirty = true
+    let mut running = true
+    let mut shot_taken = false
+    let auto_exit_ms: u64 = if cfg.smoke && cfg.auto_exit_ms == 0 { 350 } else { cfg.auto_exit_ms }
+
+    while running {
+        let now_ms = unsafe { kova_win_monotonic_ms() }
+        let dt_ms: f32 = if now_ms > last_frame_ms { builtin.lossy_to[f32](now_ms - last_frame_ms) } else { 0.0 }
+        last_frame_ms = now_ms
+
+        if let Some(sz) = poll_resize(win) {
+            if sz.width_px > 0 && sz.height_px > 0 {
+                let nsc: f32 = if sz.scale > 0.25 { sz.scale } else { 1.0 }
+                if sz.width_px != fb_w || sz.height_px != fb_h || nsc != scale {
+                    fb_w = sz.width_px
+                    fb_h = sz.height_px
+                    scale = nsc
+                    unsafe { kova_pal_free(fb_ptr) }
+                    fb_ptr = unsafe { kova_pal_calloc(builtin.to[usize](fb_w) * builtin.to[usize](fb_h), 4) }
+                    if fb_ptr == 0 { break }
+                    zoom = canvas_scale(fb_w, fb_h, scale)
+                    lay = compute_layout(builtin.lossy_to[f32](fb_w) / zoom, builtin.lossy_to[f32](fb_h) / zoom)
+                    dirty = true
+                }
+            }
+        }
+
+        if engine.refresh_if_changed() {
+            stats.endpoint_count = engine.endpoints.len()
+            dirty = true
+        }
+        if app.tooltip.tick(now_ms) { dirty = true }
+        if !cfg.demo && motion.step(dt_ms, now_ms) { dirty = true }
+
+        if dirty && tray_host.state.main_visible {
+            zoom = canvas_scale(fb_w, fb_h, scale)
+            let (ok, menu_r) = render_frame(app, engine, motion, lay, fb_ptr, fb_w, fb_h, zoom)
+            if ok {
+                app.dropdown_menu_rect = menu_r
+                let _ = unsafe { kova_win_present_rgba_dirty(win, fb_ptr, fb_w, fb_h, 0, fb_h) }
+                sync_generic_chrome(win, lay.w, lay.h, app.is_dark, cfg.title)
+                stats.frames_rendered = stats.frames_rendered + 1
+            }
+            dirty = false
+
+            if !shot_taken && byte_len(cfg.screenshot_path) > 0 {
+                stats.screenshot_saved = win_save_png(fb_ptr, fb_w, fb_h, cfg.screenshot_path)
+                shot_taken = true
+                if auto_exit_ms == 0 && cfg.demo { break }
+            }
+        } else {
+            stats.idle_skips = stats.idle_skips + 1
+        }
+
+        if tray_host.flyout_win != 0 && tray_host.state.flyout_visible && fly_dirty && fly_fb_ptr != 0 {
+            if render_flyout_frame(app, engine, motion, fly_fb_ptr, fly_w, fly_h) {
+                let _ = unsafe { kova_win_present_rgba_dirty(tray_host.flyout_win, fly_fb_ptr, fly_w, fly_h, 0, fly_h) }
+            }
+            fly_dirty = false
+        }
+
+        if auto_exit_ms > 0 && now_ms >= start_ms + auto_exit_ms {
+            if !shot_taken && byte_len(cfg.screenshot_path) > 0 && fb_ptr != 0 {
+                stats.screenshot_saved = win_save_png(fb_ptr, fb_w, fb_h, cfg.screenshot_path)
+                shot_taken = true
+            }
+            break
+        }
+
+        let tip_dl = app.tooltip.next_deadline_ms(now_ms)
+        let exit_dl: u64 = if auto_exit_ms > 0 { start_ms + auto_exit_ms } else { 0 }
+        let meter_live = !cfg.demo && engine.sync_running && motion.window_visible && motion.metering_enabled
+        let wait_ms = motion.next_wait_ms(now_ms, tip_dl, exit_dl, meter_live)
+        let _ = wait_events(win, wait_ms)
+
+        // Drain borderless Acrylic tray flyout events (blur/ESC/quick actions)
+        if tray_host.flyout_win != 0 && has_events(tray_host.flyout_win) {
+            while true {
+                let fev = poll_event(tray_host.flyout_win)
+                if fev.kind == WIN_EV_NONE { break }
+                let faction = tray_host.handle_flyout_event(fev)
+                match faction {
+                    .HideFlyout => {
+                        if !tray_host.state.main_visible { motion.set_window_visible(false) }
+                    },
+                    _ => {},
+                }
+                if fev.kind == WIN_EV_MOUSE_DOWN && fev.mouse_button == WIN_MOUSE_LEFT {
+                    let ph = hit_test_tray_popover(fly_lay, engine, fev.mouse_x, fev.mouse_y)
+                    if ph.kind == "pop_open" {
+                        let _ = tray_host.open_main()
+                        motion.set_window_visible(true)
+                        dirty = true
+                    } else if ph.kind == "pop_mute" {
+                        let _ = engine.toggle_global_mic_mute()
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_mic" {
+                        let _ = engine.set_default_endpoint(ph.id, ROLE_DEFAULT_ALL)
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_sync_toggle" {
+                        if engine.sync_running { engine.stop_sync() } else { let _ = engine.start_sync() }
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_vol" && ph.slot_idx >= 0 {
+                        let t0 = engine.sync_targets[ph.slot_idx]
+                        let _ = engine.update_sync_target(ph.slot_idx, ph.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_nudge" && ph.slot_idx >= 0 && ph.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[ph.slot_idx]
+                        let next_ms = clamp01_f32((t0.delay_ms + ph.value) / 400.0) * 400.0
+                        let _ = engine.update_sync_target(ph.slot_idx, t0.gain_scalar, t0.muted, next_ms, t0.asrc_enabled)
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_scene" {
+                        let _ = engine.apply_profile(ph.id)
+                        fly_dirty = true
+                        dirty = true
+                    }
+                }
+            }
+        }
+
+        while true {
+            let ev = poll_event(win)
+            if ev.kind == WIN_EV_NONE { break }
+            if ev.kind == WIN_EV_CLOSE {
+                if use_live_tray {
+                    let act = tray_host.handle_main_event(ev)
+                    match act {
+                        .HideMainWindow => { motion.set_window_visible(false) },
+                        .Quit => { running = false; break },
+                        _ => {},
+                    }
+                } else {
+                    running = false
+                    break
+                }
+            } else if ev.kind == WIN_EV_TRAY_CLICK || ev.kind == WIN_EV_TRAY_DBLCLICK || ev.kind == WIN_EV_TRAY_RCLICK {
+                let act = tray_host.handle_main_event(ev)
+                match act {
+                    .ShowFlyout(_) => {
+                        motion.set_window_visible(true)
+                        fly_dirty = true
+                    },
+                    .ShowMainWindow => {
+                        motion.set_window_visible(true)
+                        dirty = true
+                    },
+                    _ => {},
+                }
+            } else if ev.kind == WIN_EV_FOCUS {
+                motion.set_window_visible(ev.delta_x != 0)
+            } else if ev.kind == WIN_EV_MOUSE_LEAVE {
+                app.tooltip.on_leave(now_ms)
+                app.hover_kind = ""
+                app.hover_idx = -1
+                dirty = true
+            } else if ev.kind == WIN_EV_MOUSE_UP {
+                app.dragging_kind = ""
+                app.dragging_idx = -1
+            } else if ev.kind == WIN_EV_KEYDOWN {
+                let is_ctrl = (ev.mods & WIN_MOD_CTRL) != 0
+                if ev.key_code == WIN_VKEY_ESC {
+                    if app.palette_open { app.palette_open = false; app.palette_query = "" }
+                    else if app.popover_open { app.popover_open = false }
+                    else if app.onboarding_open { app.onboarding_open = false }
+                    else if app.dropdown_app_idx >= 0 { app.dropdown_app_idx = -1; app.aim_guard.close() }
+                    dirty = true
+                } else if is_ctrl && (ev.key_code == 75 || ev.key_code == 107) {
+                    app.palette_open = !app.palette_open
+                    app.popover_open = false
+                    app.onboarding_open = false
+                    app.palette_sel = 0
+                    dirty = true
+                } else if app.palette_open && ev.key_code == WIN_VKEY_DOWN {
+                    app.palette_sel = app.palette_sel + 1
+                    dirty = true
+                } else if app.palette_open && ev.key_code == WIN_VKEY_UP {
+                    if app.palette_sel > 0 { app.palette_sel = app.palette_sel - 1 }
+                    dirty = true
+                } else if app.palette_open && ev.key_code == WIN_VKEY_ENTER {
+                    execute_palette_choice(mut app, mut engine, mut motion, app.palette_sel, now_ms)
+                    dirty = true
+                } else if app.palette_open && ev.key_code == WIN_VKEY_BACKSPACE {
+                    app.palette_query = pop_utf8(app.palette_query)
+                    app.palette_sel = 0
+                    dirty = true
+                } else if !app.palette_open && (ev.key_code == 49 || ev.key_code == 50 || ev.key_code == 51) {
+                    app.active_view = builtin.truncate[i32](ev.key_code - 49)
+                    motion.retarget_nav(nav_item_rect(builtin.to[i64](app.active_view)).y, false)
+                    dirty = true
+                } else if !app.palette_open && (ev.key_code == 77 || ev.key_code == 109) {
+                    let muted = engine.toggle_global_mic_mute()
+                    motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+                    dirty = true
+                }
+            } else if ev.kind == WIN_EV_TEXT && app.palette_open {
+                let s = extract_utf8(ev)
+                if byte_len(s) > 0 {
+                    app.palette_query = app.palette_query + s
+                    app.palette_sel = 0
+                    dirty = true
+                }
+            } else if ev.kind == WIN_EV_MOUSE_MOVE {
+                let mx = ev.mouse_x * scale / zoom
+                let my = ev.mouse_y * scale / zoom
+                let tb = hit_toolbar_btn(lay, mx, my)
+                if tb >= 0 {
+                    app.tooltip.on_hover(now_ms, tb)
+                    app.hover_kind = "toolbar"
+                    app.hover_idx = tb
+                    unsafe { kova_win_set_cursor(win, WIN_CURSOR_POINTER) }
+                    dirty = true
+                } else {
+                    if app.tooltip.hovered_idx >= 0 { app.tooltip.on_leave(now_ms); dirty = true }
+                    unsafe { kova_win_set_cursor(win, WIN_CURSOR_DEFAULT) }
+                }
+
+                // Active drag slider handling
+                if app.dragging_kind == "ep_vol" && app.dragging_idx >= 0 && app.dragging_idx < engine.endpoints.len() {
+                    let sh = hit_test_studio_view(lay, engine, mx, my)
+                    if sh.kind == "ep_vol" {
+                        let _ = engine.set_endpoint_volume(engine.endpoints[app.dragging_idx].id, sh.value)
+                        dirty = true
+                    }
+                } else if app.dragging_kind == "sync_vol" && app.dragging_idx >= 0 {
+                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    if sh.kind == "sync_vol" && sh.slot_idx == app.dragging_idx {
+                        let t0 = engine.sync_targets[app.dragging_idx]
+                        let _ = engine.update_sync_target(app.dragging_idx, sh.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
+                        dirty = true
+                    }
+                } else if app.dragging_kind == "sync_delay" && app.dragging_idx >= 0 {
+                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    if sh.kind == "sync_delay" && sh.slot_idx == app.dragging_idx {
+                        let t0 = engine.sync_targets[app.dragging_idx]
+                        let _ = engine.update_sync_target(app.dragging_idx, t0.gain_scalar, t0.muted, sh.value, t0.asrc_enabled)
+                        motion.sync_delays(
+                            builtin.lossy_to[i64](engine.sync_targets[0].delay_ms + 0.5),
+                            if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 },
+                        )
+                        dirty = true
+                    }
+                } else if app.palette_open {
+                    let hi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, mx, my)
+                    if hi != app.palette_hover { app.palette_hover = hi; dirty = true }
+                } else if app.dropdown_app_idx >= 0 {
+                    let _ = app.aim_guard.should_switch(-1, mx, my)
+                    if rect_contains(app.dropdown_menu_rect, mx, my) {
+                        let row_rel = builtin.lossy_to[i64]((my - app.dropdown_menu_rect.y - 6.0) / 36.0)
+                        let mut seen: i64 = 0
+                        let mut idx: i64 = -1
+                        let mut ei: i64 = 0
+                        while ei < engine.endpoints.len() {
+                            if engine.endpoints[ei].flow == FLOW_RENDER {
+                                if seen == row_rel { idx = ei; break }
+                                seen = seen + 1
+                            }
+                            ei = ei + 1
+                        }
+                        if idx != app.dropdown_hover { app.dropdown_hover = idx; dirty = true }
+                    }
+                }
+            } else if ev.kind == WIN_EV_MOUSE_DOWN && ev.mouse_button == WIN_MOUSE_LEFT {
+                let mx = ev.mouse_x * scale / zoom
+                let my = ev.mouse_y * scale / zoom
+                app.tooltip.on_pointer_down(now_ms)
+
+                // Overlay clicks first
+                if app.palette_open {
+                    if !rect_contains(lay.palette_rect, mx, my) {
+                        app.palette_open = false
+                        app.palette_query = ""
+                    } else {
+                        let pi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, mx, my)
+                        if pi >= 0 { execute_palette_choice(mut app, mut engine, mut motion, pi, now_ms) }
+                    }
+                    dirty = true
+                    continue
+                }
+                if app.popover_open {
+                    let ph = hit_test_tray_popover(lay, engine, mx, my)
+                    if ph.kind == "outside" || ph.kind == "pop_open" {
+                        app.popover_open = false
+                    } else if ph.kind == "pop_mute" {
+                        let muted = engine.toggle_global_mic_mute()
+                        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+                    } else if ph.kind == "pop_mic" {
+                        let _ = engine.set_default_endpoint(ph.id, ROLE_DEFAULT_ALL)
+                        motion.push_toast(TOAST_SUCCESS, "Microphone switched", now_ms)
+                    } else if ph.kind == "pop_sync_toggle" {
+                        if engine.sync_running { engine.stop_sync() } else { let _ = engine.start_sync() }
+                    } else if ph.kind == "pop_vol" && ph.slot_idx >= 0 {
+                        let t0 = engine.sync_targets[ph.slot_idx]
+                        let _ = engine.update_sync_target(ph.slot_idx, ph.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
+                    } else if ph.kind == "pop_nudge" && ph.slot_idx >= 0 && ph.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[ph.slot_idx]
+                        let next_ms = clamp01_f32((t0.delay_ms + ph.value) / 400.0) * 400.0
+                        let _ = engine.update_sync_target(ph.slot_idx, t0.gain_scalar, t0.muted, next_ms, t0.asrc_enabled)
+                        motion.sync_delays(
+                            builtin.lossy_to[i64](engine.sync_targets[0].delay_ms + 0.5),
+                            if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 },
+                        )
+                    } else if ph.kind == "pop_scene" {
+                        let _ = engine.apply_profile(ph.id)
+                        motion.push_toast(TOAST_SUCCESS, "Scene applied", now_ms)
+                    }
+                    dirty = true
+                    continue
+                }
+                if app.onboarding_open {
+                    let oh = hit_test_onboarding(lay, app.onboarding_step, mx, my)
+                    if oh.kind == "close" || oh.kind == "skip" { app.onboarding_open = false }
+                    else if oh.kind == "intent" { app.onboarding_intent = oh.intent }
+                    else if oh.kind == "back" && app.onboarding_step > 0 { app.onboarding_step = app.onboarding_step - 1 }
+                    else if oh.kind == "next" { app.onboarding_step = 1 }
+                    else if oh.kind == "finish" {
+                        let (prof_id, land_view) = onboarding_intent_target(app.onboarding_intent)
+                        let _ = engine.apply_profile(prof_id)
+                        app.active_view = parse_view_name(land_view)
+                        motion.retarget_nav(nav_item_rect(builtin.to[i64](app.active_view)).y, false)
+                        app.onboarding_open = false
+                        motion.push_toast(TOAST_SUCCESS, "Preset applied", now_ms)
+                    }
+                    dirty = true
+                    continue
+                }
+
+                // Routing dropdown menu click
+                if app.dropdown_app_idx >= 0 {
+                    if rect_contains(app.dropdown_menu_rect, mx, my) && app.dropdown_hover >= 0 && app.dropdown_hover < engine.endpoints.len() {
+                        let pid = engine.sessions[app.dropdown_app_idx].pid
+                        let _ = engine.set_app_route(pid, FLOW_RENDER, engine.endpoints[app.dropdown_hover].id)
+                        motion.push_toast(TOAST_SUCCESS, "App output routed", now_ms)
+                    }
+                    app.dropdown_app_idx = -1
+                    app.aim_guard.close()
+                    dirty = true
+                    continue
+                }
+
+                // Sidebar nav items
+                let mut handled = false
+                let mut ni: i64 = 0
+                while ni < NAV_COUNT {
+                    if rect_contains(nav_item_rect(ni), mx, my) {
+                        app.active_view = builtin.truncate[i32](ni)
+                        motion.retarget_nav(nav_item_rect(ni).y, false)
+                        handled = true
+                        dirty = true
+                        break
+                    }
+                    ni = ni + 1
+                }
+                if handled { continue }
+
+                // Sidebar inline switches
+                if rect_contains(lay.hfp_switch_rect, mx, my) {
+                    let _ = engine.set_bt_hfp_guard(!engine.hfp.guard_enabled, engine.hfp.preferred_mic_id)
+                    motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
+                    motion.push_toast(TOAST_INFO, if engine.hfp.guard_enabled { "BT HFP guard armed" } else { "BT HFP guard paused" }, now_ms)
+                    dirty = true
+                    continue
+                }
+                if rect_contains(lay.remote_switch_rect, mx, my) {
+                    engine.remote_running = !engine.remote_running
+                    motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
+                    motion.push_toast(TOAST_INFO, if engine.remote_running { "Phone remote online" } else { "Phone remote standby" }, now_ms)
+                    dirty = true
+                    continue
+                }
+
+                // Top bar search trigger & toolbar buttons
+                if rect_contains(lay.search_trigger_rect, mx, my) {
+                    app.palette_open = true
+                    app.palette_sel = 0
+                    dirty = true
+                    continue
+                }
+                let tb = hit_toolbar_btn(lay, mx, my)
+                if tb >= 0 {
+                    if tb == 0 { app.is_dark = !app.is_dark }
+                    else if tb == 1 {
+                        let _ = engine.toggle_calib_pulse(engine.calib_bpm)
+                        motion.calib_active = engine.calib_running
+                        motion.calib_bpm = engine.calib_bpm
+                    } else if tb == 2 { app.popover_open = !app.popover_open }
+                    else if tb == 3 { app.onboarding_open = true; app.onboarding_step = 0 }
+                    else if tb == 4 {
+                        app.active_view = VIEW_SYNC
+                        motion.retarget_nav(nav_item_rect(1).y, false)
+                    }
+                    dirty = true
+                    continue
+                }
+
+                // Active View hit-tests
+                if app.active_view == VIEW_STUDIO {
+                    let sh = hit_test_studio_view(lay, engine, mx, my)
+                    if sh.kind == "profile" {
+                        let _ = engine.apply_profile(sh.id)
+                        motion.push_toast(TOAST_SUCCESS, "Profile applied", now_ms)
+                    } else if sh.kind == "hfp_toggle" {
+                        let _ = engine.set_bt_hfp_guard(!engine.hfp.guard_enabled, engine.hfp.preferred_mic_id)
+                        motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
+                    } else if sh.kind == "global_mute" {
+                        let muted = engine.toggle_global_mic_mute()
+                        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+                    } else if sh.kind == "cycle_mic" {
+                        let mname = engine.cycle_favorite_mic()
+                        motion.push_toast(TOAST_SUCCESS, "Active mic: " + mname, now_ms)
+                    } else if sh.kind == "set_default" {
+                        let _ = engine.set_default_endpoint(sh.id, ROLE_DEFAULT_ALL)
+                        motion.push_toast(TOAST_SUCCESS, "Default device updated", now_ms)
+                    } else if sh.kind == "set_comms" {
+                        let _ = engine.set_default_endpoint(sh.id, ROLE_COMMUNICATIONS)
+                        motion.push_toast(TOAST_INFO, "Comms device updated", now_ms)
+                    } else if sh.kind == "ep_vol" {
+                        let _ = engine.set_endpoint_volume(sh.id, sh.value)
+                        app.dragging_kind = "ep_vol"
+                        app.dragging_idx = sh.idx
+                    } else if sh.kind == "dsp_gain" {
+                        let mut mc = engine.mic_cfg
+                        mc.gain_db = sh.value
+                        let _ = engine.apply_mic_dsp(mc)
+                    } else if sh.kind == "dsp_gate" {
+                        let mut mc = engine.mic_cfg
+                        mc.gate_threshold_db = sh.value
+                        let _ = engine.apply_mic_dsp(mc)
+                    } else if sh.kind == "dsp_gate_toggle" {
+                        let mut mc = engine.mic_cfg
+                        mc.noise_gate_enabled = !mc.noise_gate_enabled
+                        let _ = engine.apply_mic_dsp(mc)
+                    } else if sh.kind == "dsp_mix" {
+                        let mut mc = engine.mic_cfg
+                        mc.secondary_mix_gain = sh.value
+                        let _ = engine.apply_mic_dsp(mc)
+                    } else if sh.kind == "dsp_sidetone" {
+                        let mut mc = engine.mic_cfg
+                        mc.sidetone_enabled = !mc.sidetone_enabled
+                        let _ = engine.apply_mic_dsp(mc)
+                    }
+                    if sh.kind != "" { dirty = true }
+                } else if app.active_view == VIEW_SYNC {
+                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    if sh.kind == "sync_toggle" {
+                        if engine.sync_running { engine.stop_sync() } else { let _ = engine.start_sync() }
+                        motion.set_audio_active(engine.sync_running)
+                    } else if sh.kind == "sync_mute" && sh.slot_idx >= 0 && sh.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[sh.slot_idx]
+                        let _ = engine.update_sync_target(sh.slot_idx, t0.gain_scalar, !t0.muted, t0.delay_ms, t0.asrc_enabled)
+                    } else if sh.kind == "sync_vol" && sh.slot_idx >= 0 && sh.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[sh.slot_idx]
+                        let _ = engine.update_sync_target(sh.slot_idx, sh.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
+                        app.dragging_kind = "sync_vol"
+                        app.dragging_idx = sh.slot_idx
+                    } else if sh.kind == "sync_delay" && sh.slot_idx >= 0 && sh.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[sh.slot_idx]
+                        let _ = engine.update_sync_target(sh.slot_idx, t0.gain_scalar, t0.muted, sh.value, t0.asrc_enabled)
+                        app.dragging_kind = "sync_delay"
+                        app.dragging_idx = sh.slot_idx
+                        motion.sync_delays(
+                            builtin.lossy_to[i64](engine.sync_targets[0].delay_ms + 0.5),
+                            if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 },
+                        )
+                    } else if sh.kind == "nudge" && sh.slot_idx >= 0 && sh.slot_idx < engine.sync_targets.len() {
+                        let t0 = engine.sync_targets[sh.slot_idx]
+                        let next_ms = clamp01_f32((t0.delay_ms + sh.value) / 400.0) * 400.0
+                        let _ = engine.update_sync_target(sh.slot_idx, t0.gain_scalar, t0.muted, next_ms, t0.asrc_enabled)
+                        motion.sync_delays(
+                            builtin.lossy_to[i64](engine.sync_targets[0].delay_ms + 0.5),
+                            if engine.sync_targets.len() > 1 { builtin.lossy_to[i64](engine.sync_targets[1].delay_ms + 0.5) } else { 0 },
+                        )
+                    } else if sh.kind == "bpm" {
+                        engine.calib_bpm = sh.bpm
+                        motion.calib_bpm = sh.bpm
+                    } else if sh.kind == "calib_toggle" {
+                        let _ = engine.toggle_calib_pulse(engine.calib_bpm)
+                        motion.calib_active = engine.calib_running
+                        motion.calib_bpm = engine.calib_bpm
+                        motion.push_toast(if engine.calib_running { TOAST_WARNING } else { TOAST_INFO }, if engine.calib_running { "Calibration pulse active" } else { "Calibration stopped" }, now_ms)
+                    }
+                    if sh.kind != "" { dirty = true }
+                } else {
+                    let rh = hit_test_routing_view(lay, engine, mx, my)
+                    if rh.kind == "tier" {
+                        match engine.set_bus_tier(rh.tier) {
+                            Ok(_) => { motion.push_toast(TOAST_SUCCESS, "Virtual bus tier updated", now_ms) },
+                            Err(msg) => { motion.push_toast(TOAST_WARNING, msg, now_ms) },
+                        }
+                    } else if rh.kind == "app_dd" {
+                        app.dropdown_app_idx = rh.idx
+                        app.dropdown_anchor = rh.anchor_rect
+                        app.dropdown_hover = -1
+                        app.aim_guard.open_submenu(rh.idx, bounds(rh.anchor_rect.x, rh.anchor_rect.y + rh.anchor_rect.h + 6.0, 236.0, 180.0), mx, my)
+                    } else if rh.kind == "app_vol" {
+                        let sess = engine.sessions[rh.idx]
+                        let _ = engine.set_app_volume(sess.pid, rh.value, sess.muted)
+                    } else if rh.kind == "app_mute" {
+                        let sess = engine.sessions[rh.idx]
+                        let _ = engine.set_app_volume(sess.pid, sess.volume_scalar, !sess.muted)
+                    }
+                    if rh.kind != "" { dirty = true }
+                }
+            }
+        }
+    }
+
+    let _ = FLOW_CAPTURE
+    let _ = min_f32(0.0, 0.0)
+    if let Some(im) = im_q { release(im) }
+    if let Some(im) = im_d { release(im) }
+    if let Some(im) = im_v { release(im) }
+    if let Some(im) = im_a { release(im) }
+    if fly_fb_ptr != 0 { unsafe { kova_pal_free(fly_fb_ptr) } }
+    tray_host.destroy()
+    unsafe { kova_pal_free(fb_ptr) }
+    destroy(win)
+    return Ok(stats)
+}
