@@ -2,7 +2,7 @@
 //!
 //! Supported commands:
 //!   sone
-//!   sone --demo --view {studio,sync,routing} --lang {zh,en,auto} --screenshot <path> --width 1440 --height 900
+//!   sone --demo --view {studio,sync,routing} --lang {zh,en,auto} --screenshot <path> --width 840 --height 580
 //!   sone --demo --popover --screenshot <path>
 //!   sone --demo --onboarding --screenshot <path>
 //!   sone list
@@ -39,8 +39,8 @@ pub struct CliParsed {
     pub smoke: bool = false,
     pub auto_exit_ms: u64 = 0,
     pub screenshot_path: String = "",
-    pub width_px: u32 = 1440,
-    pub height_px: u32 = 900,
+    pub width_px: u32 = 840,
+    pub height_px: u32 = 580,
     pub mic_id: String = "",
     pub speaker_id: String = "",
     pub dual_a: String = "",
@@ -112,10 +112,10 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
             out.screenshot_path = argv[i]
         } else if a == "--width" && i + 1 < argv.len() {
             i = i + 1
-            out.width_px = builtin.truncate[u32](parse_u64_str(argv[i], 1440))
+            out.width_px = builtin.truncate[u32](parse_u64_str(argv[i], 840))
         } else if a == "--height" && i + 1 < argv.len() {
             i = i + 1
-            out.height_px = builtin.truncate[u32](parse_u64_str(argv[i], 900))
+            out.height_px = builtin.truncate[u32](parse_u64_str(argv[i], 580))
         } else if a == "--auto-exit-ms" && i + 1 < argv.len() {
             i = i + 1
             out.auto_exit_ms = parse_u64_str(argv[i], 0)

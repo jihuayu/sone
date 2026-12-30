@@ -18,8 +18,8 @@ import x.ui.shadcn.craft.{
 
 @test("C101: concentric radii obey r_inner = max(2, r_outer - inset)")
 fn test_c101_concentric_radii() -> void {
-    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 10.0)
-    assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 10.0)
+    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 6.0)
+    assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 8.0)
     assert(concentric_radius(CRAFT_PALETTE_OUTER_RADIUS, CRAFT_PALETTE_INSET) == 8.0)
     assert(concentric_radius(4.0, 10.0) == 2.0)
 }
@@ -92,9 +92,9 @@ fn test_tooltip_golden_rules() -> void {
     assert(!g.is_visible())
 
     // Edge clamp >= 8px & 0px flush hit strip
-    let lay = compute_layout(1440.0, 900.0)
+    let lay = compute_layout(840.0, 580.0)
     let tx = tooltip_clamped_x(lay, TOOLBAR_COUNT - 1, 220.0)
-    assert(tx >= 8.0 && tx + 220.0 <= 1440.0 - 8.0)
+    assert(tx >= 8.0 && tx + 220.0 <= 840.0 - 8.0)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + 1.0, lay.toolbar_y + 10.0) == 0)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE, lay.toolbar_y + 10.0) == 1)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE * 2.0 - 0.1, lay.toolbar_y + 10.0) == 1)
@@ -139,7 +139,7 @@ fn test_motion_zero_idle_and_reduce_motion() -> void {
 @test("CLI argument parser handles demo views, screenshots, switch, dual, serve")
 fn test_cli_arg_parsing() -> void {
     let a1 = ["sone", "--demo", "--view", "sync", "--screenshot", "out.png", "--width", "1440", "--height", "900"]
-    let p1 = parse_cli_args(a1[0..9])
+    let p1 = parse_cli_args(a1[0..10])
     assert(p1.command == "gui")
     assert(p1.demo)
     assert(p1.view == "sync")

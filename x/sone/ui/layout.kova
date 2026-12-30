@@ -1,37 +1,40 @@
-//! Sone L4 Optical 4px/8px Grid Layout & Shared Hit-Test Geometry.
+//! Sone L4 Compact Acoustic Utility Grid Layout (`840×580` native, `max-width: 680px` stage).
 //!
-//! Strictly obeys C108: `SIDEBAR_WIDGET_COUNT == 3` (InlineWaveBar, 38-tick
-//! Sync Buffer Health Gauge, Inline High-Frequency Switches).
+//! Strictly obeys C108: `SIDEBAR_WIDGET_COUNT == 1` (quiet footer bus status + BT guard toggle).
 package x.sone.ui.layout
 
 import x.ui.{SurfaceRect}
-import x.ui.math_util.{max_f32}
+import x.ui.math_util.{max_f32, min_f32}
 import x.ui.shadcn.components.{bounds}
-import x.ui.shadcn.craft.{CRAFT_ROW_HEIGHT, OPTICAL_GRID_UNIT, clamp_tooltip_x, hit_flush_toolbar}
+import x.ui.shadcn.craft.{OPTICAL_GRID_UNIT, clamp_tooltip_x, hit_flush_toolbar}
 
-pub const SIDEBAR_W: f32 = 228.0
-pub const TOPBAR_H: f32 = 56.0
-pub const SPINE_X: f32 = 20.0
-pub const NAV_ROW_H: f32 = CRAFT_ROW_HEIGHT
+pub const DEFAULT_WIN_W: f32 = 840.0
+pub const DEFAULT_WIN_H: f32 = 580.0
+pub const STAGE_MAX_W: f32 = 680.0
+
+pub const SIDEBAR_W: f32 = 168.0
+pub const TOPBAR_H: f32 = 44.0
+pub const SPINE_X: f32 = 16.0
+pub const NAV_ROW_H: f32 = 34.0
 pub const NAV_COUNT: i64 = 3
-pub const CONTENT_PAD_X: f32 = 36.0
-pub const CONTENT_GAP: f32 = 24.0
-pub const TOOLBAR_BTN_SIZE: f32 = 36.0
+pub const CONTENT_PAD_X: f32 = 20.0
+pub const CONTENT_GAP: f32 = 14.0
+pub const TOOLBAR_BTN_SIZE: f32 = 32.0
 pub const TOOLBAR_COUNT: i64 = 2
 
-/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar (now ultra-quiet: 1).
+/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar (ultra-quiet: 1).
 pub const SIDEBAR_WIDGET_COUNT: i64 = 1
 
-pub const POPOVER_W: f32 = 340.0
-pub const POPOVER_H: f32 = 460.0
-pub const PALETTE_W: f32 = 620.0
-pub const PALETTE_H: f32 = 412.0
-pub const ONBOARD_W: f32 = 880.0
-pub const ONBOARD_H: f32 = 520.0
+pub const POPOVER_W: f32 = 320.0
+pub const POPOVER_H: f32 = 420.0
+pub const PALETTE_W: f32 = 520.0
+pub const PALETTE_H: f32 = 360.0
+pub const ONBOARD_W: f32 = 760.0
+pub const ONBOARD_H: f32 = 470.0
 
 pub struct SoneLayout {
-    pub w: f32 = 1440.0,
-    pub h: f32 = 900.0,
+    pub w: f32 = 840.0,
+    pub h: f32 = 580.0,
     pub sidebar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub topbar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub content_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
@@ -54,63 +57,75 @@ pub fn snap_grid(v: f32) -> f32 {
 }
 
 pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
-    let w = max_f32(640.0, w_raw)
-    let h = max_f32(480.0, h_raw)
+    let w = max_f32(320.0, w_raw)
+    let h = max_f32(360.0, h_raw)
+    let main_w = max_f32(280.0, w - SIDEBAR_W)
+    let inner_max_w = max_f32(240.0, main_w - CONTENT_PAD_X * 2.0)
+    let content_w = min_f32(STAGE_MAX_W, inner_max_w)
+    let content_x = snap_grid(SIDEBAR_W + (main_w - content_w) * 0.5)
+
     let tb_w = TOOLBAR_BTN_SIZE * builtin.lossy_to[f32](TOOLBAR_COUNT)
-    let tb_x = snap_grid(w - CONTENT_PAD_X - tb_w)
+    let tb_x = snap_grid(content_x + content_w - tb_w + 6.0)
     let tb_y = snap_grid((TOPBAR_H - TOOLBAR_BTN_SIZE) * 0.5)
-    let lang_w: f32 = 80.0
-    let lang_x = snap_grid(tb_x - 12.0 - lang_w)
-    let lang_y = snap_grid((TOPBAR_H - 30.0) * 0.5)
+    let lang_w: f32 = 64.0
+    let lang_x = snap_grid(tb_x - 8.0 - lang_w)
+    let lang_y = snap_grid((TOPBAR_H - 26.0) * 0.5)
     let sr_x = tb_x + TOOLBAR_BTN_SIZE
     let sr_y = tb_y
 
-    // Ultra-quiet sidebar footer (single quiet BT Hi-Fi toggle + bus status dot)
-    let inner_w = SIDEBAR_W - 24.0
-    let hfp_r = bounds(12.0, h - 54.0, inner_w, 34.0)
-    let tick_r = bounds(12.0, h - 88.0, inner_w, 28.0)
+    // Quiet compact sidebar footer (status dot + subtle BT guard toggle)
+    let sb_inner_w = SIDEBAR_W - 20.0
+    let hfp_r = bounds(10.0, h - 42.0, sb_inner_w, 28.0)
+    let tick_r = bounds(10.0, h - 68.0, sb_inner_w, 24.0)
     let wave_r = bounds(0.0, 0.0, 0.0, 0.0)
-    let toast_r = bounds(12.0, h - 134.0, inner_w, 34.0)
+    let toast_r = bounds(10.0, h - 108.0, sb_inner_w, 30.0)
 
-    let pal_x = snap_grid((w - PALETTE_W) * 0.5)
-    let pal_y = snap_grid(max_f32(64.0, h * 0.19))
-    let pop_x = snap_grid(w - POPOVER_W - 28.0)
-    let pop_y = snap_grid(TOPBAR_H + 16.0)
-    let onb_x = snap_grid((w - ONBOARD_W) * 0.5)
-    let onb_y = snap_grid((h - ONBOARD_H) * 0.5)
+    let pal_w = min_f32(PALETTE_W, max_f32(280.0, w - 32.0))
+    let pal_h = min_f32(PALETTE_H, max_f32(240.0, h - 48.0))
+    let pal_x = snap_grid((w - pal_w) * 0.5)
+    let pal_y = snap_grid(max_f32(44.0, (h - pal_h) * 0.36))
+
+    let pop_w = min_f32(POPOVER_W, max_f32(280.0, w - 16.0))
+    let pop_h = min_f32(POPOVER_H, max_f32(340.0, h - 16.0))
+    let pop_x = if w <= POPOVER_W + 24.0 { snap_grid((w - pop_w) * 0.5) } else { snap_grid(w - pop_w - 24.0) }
+    let pop_y = if h <= POPOVER_H + 64.0 { snap_grid((h - pop_h) * 0.5) } else { snap_grid(TOPBAR_H + 20.0) }
+
+    let onb_w = min_f32(ONBOARD_W, max_f32(300.0, w - 32.0))
+    let onb_h = min_f32(ONBOARD_H, max_f32(320.0, h - 32.0))
+    let onb_x = snap_grid((w - onb_w) * 0.5)
+    let onb_y = snap_grid((h - onb_h) * 0.5)
 
     return SoneLayout {
         w: w,
         h: h,
         sidebar_rect: bounds(0.0, 0.0, SIDEBAR_W, h),
-        topbar_rect: bounds(SIDEBAR_W, 0.0, w - SIDEBAR_W, TOPBAR_H),
-        content_rect: bounds(SIDEBAR_W + CONTENT_PAD_X, TOPBAR_H + 16.0, max_f32(320.0, w - SIDEBAR_W - CONTENT_PAD_X * 2.0), max_f32(280.0, h - TOPBAR_H - 36.0)),
+        topbar_rect: bounds(SIDEBAR_W, 0.0, main_w, TOPBAR_H),
+        content_rect: bounds(content_x, TOPBAR_H + 12.0, content_w, max_f32(280.0, h - TOPBAR_H - 32.0)),
         toolbar_x: tb_x,
         toolbar_y: tb_y,
         wave_widget_rect: wave_r,
         tick_widget_rect: tick_r,
         hfp_switch_rect: hfp_r,
         toast_rect: toast_r,
-        lang_pill_rect: bounds(lang_x, lang_y, lang_w, 30.0),
+        lang_pill_rect: bounds(lang_x, lang_y, lang_w, 26.0),
         search_trigger_rect: bounds(sr_x, sr_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE),
-        palette_rect: bounds(pal_x, pal_y, PALETTE_W, PALETTE_H),
-        popover_rect: bounds(pop_x, pop_y, POPOVER_W, POPOVER_H),
-        onboard_rect: bounds(onb_x, onb_y, ONBOARD_W, ONBOARD_H),
+        palette_rect: bounds(pal_x, pal_y, pal_w, pal_h),
+        popover_rect: bounds(pop_x, pop_y, pop_w, pop_h),
+        onboard_rect: bounds(onb_x, onb_y, onb_w, onb_h),
     }
 }
 
-/// Primary sidebar nav row rect (0 = Studio, 1 = Dual-BT sync, 2 = Mic bus & apps).
+/// Primary sidebar nav row rect (0 = Sound, 1 = Dual Audio, 2 = Apps).
 pub fn nav_item_rect(idx: i64) -> SurfaceRect {
-    return bounds(12.0, 76.0 + builtin.lossy_to[f32](idx) * (NAV_ROW_H + 4.0), SIDEBAR_W - 24.0, NAV_ROW_H)
+    return bounds(8.0, 58.0 + builtin.lossy_to[f32](idx) * (NAV_ROW_H + 4.0), SIDEBAR_W - 16.0, NAV_ROW_H)
 }
 
-/// Profile pill row inside Studio view header strip.
 pub fn profile_pill_rect(lay: SoneLayout, idx: i64, x_off: f32, w: f32) -> SurfaceRect {
     let _ = idx
-    return bounds(lay.content_rect.x + x_off, lay.content_rect.y, w, 30.0)
+    return bounds(lay.content_rect.x + x_off, lay.content_rect.y, w, 28.0)
 }
 
-/// 0px dead-gap flush toolbar button rect (`36x36`).
+/// 0px dead-gap flush toolbar button rect (`32x32`).
 pub fn toolbar_btn_rect(lay: SoneLayout, idx: i64) -> SurfaceRect {
     return bounds(lay.toolbar_x + builtin.lossy_to[f32](idx) * TOOLBAR_BTN_SIZE, lay.toolbar_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE)
 }

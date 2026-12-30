@@ -6,7 +6,7 @@
 //!   - Auto-pauses live dBFS metering when minimized/hidden
 //!   - Strictly <= 3 sidebar micro-widgets (`C108`) on a 20px optical vertical spine
 //!   - Keyboard navigation (`Ctrl+K`, `1/2/3`, `M`, `Esc`)
-//!   - Headless `--screenshot <path> --width 1440 --height 900` capture
+//!   - Headless `--screenshot <path> --width 840 --height 580` capture
 package x.sone.ui.app
 
 import std.fmt.{fmt_i64}
@@ -21,7 +21,7 @@ import x.sone.i18n.messages.{
 import x.sone.model.engine.{SoneEngine}
 import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_DEFAULT_ALL}
 import x.sone.ui.layout.{
-    NAV_COUNT, SIDEBAR_W, SPINE_X, TOOLBAR_COUNT, SoneLayout,
+    NAV_COUNT, POPOVER_W, SIDEBAR_W, SPINE_X, TOOLBAR_COUNT, SoneLayout,
     compute_layout, hit_toolbar_btn, nav_item_rect, rect_contains, toolbar_btn_rect,
 }
 import x.sone.ui.motion.{SoneMotion, TOAST_INFO, TOAST_SUCCESS, TOAST_WARNING}
@@ -61,8 +61,8 @@ pub const VIEW_ROUTING: i32 = 2
 
 pub struct SoneAppConfig {
     pub title: String = "Sone — Studio Audio Control",
-    pub width_px: u32 = 1440,
-    pub height_px: u32 = 900,
+    pub width_px: u32 = 840,
+    pub height_px: u32 = 580,
     pub demo: bool = false,
     pub light_mode: bool = false,
     pub reduced_motion: bool = false,
@@ -111,10 +111,13 @@ pub struct SoneApp {
     pub aim_guard: SubmenuAimState = SubmenuAimState {},
 }
 
-// Keep full studio ergonomics on 125%–150% DPI displays without horizontal cramping.
+// Crisp 1:1 native pixel scale at compact 840×580 (respects DPI on larger displays).
 fn canvas_scale(w_px: u32, h_px: u32, dpi: f32) -> f32 {
-    let target_w: f32 = 1380.0
-    let target_h: f32 = 860.0
+    if w_px <= 420 && h_px <= 520 {
+        return 1.0
+    }
+    let target_w: f32 = 840.0
+    let target_h: f32 = 580.0
     let fit_w = builtin.lossy_to[f32](w_px) / target_w
     let fit_h = builtin.lossy_to[f32](h_px) / target_h
     let z = min_f32(dpi, min_f32(fit_w, fit_h))
@@ -190,14 +193,21 @@ fn paint_shell_and_views(
     motion: SoneMotion,
     dpi: f32,
 ) -> SurfaceRect {
+    // Standalone compact popover mode (`320×420`): clean dark surface, zero background bleed-through.
+    if app.popover_open && lay.w <= POPOVER_W + 24.0 {
+        p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(t.sidebar_bg))
+        paint_tray_popover_overlay(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, app.lang, dpi)
+        return SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+
     // 1) Main stage background (gentle luminance step separates sidebar vs canvas)
     p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(t.canvas_bg))
     p.draw_rect(lay.sidebar_rect, Paint.fill(t.sidebar_bg))
 
-    // 2) Ultra-Quiet Sidebar (ONLY 3 nav items + tiny footer status dot & BT Guard toggle)
+    // 2) Compact 168px Sidebar (ONLY 3 nav items + quiet footer bus dot & BT guard toggle)
     let lang = app.lang
-    paint_sone_logo(mut p, t, SPINE_X, 29.0, 22.0, dpi)
-    paint_label(mut p, SPINE_X + 30.0, 29.0, "Sone", 17.5, t.primary_text, true)
+    paint_sone_logo(mut p, t, SPINE_X, 22.0, 18.0, dpi)
+    paint_label(mut p, SPINE_X + 24.0, 22.0, "Sone", 14.5, t.primary_text, true)
 
     let nav_titles: [3]String = [
         tr(lang, "nav.studio"),
@@ -210,50 +220,51 @@ fn paint_shell_and_views(
         let nr = nav_item_rect(ni)
         let active = app.active_view == builtin.truncate[i32](ni)
         let hov = app.hover_kind == "nav" && app.hover_idx == ni
-        paint_concentric_pill(mut p, t, nr, 12.0, 2.0, active, hov, 0, dpi)
+        paint_concentric_pill(mut p, t, nr, 10.0, 2.0, active, hov, 0, dpi)
         let fg = if active || hov { t.primary_text } else { t.icon_text }
-        paint_icon(mut p, nav_icons[ni], SPINE_X + 2.0, nr.y + 12.0, 16.0, if active { t.accent_bt } else { fg }, dpi)
-        paint_label(mut p, SPINE_X + 28.0, nr.y + 20.0, nav_titles[ni], 13.5, fg, active)
+        paint_icon(mut p, nav_icons[ni], SPINE_X, nr.y + 10.0, 14.0, if active { t.accent_bt } else { fg }, dpi)
+        paint_label(mut p, SPINE_X + 22.0, nr.y + 17.0, nav_titles[ni], 12.5, fg, active)
         ni = ni + 1
     }
 
-    // Spring-gliding active nav indicator lip (single calm periwinkle accent)
+    // Spring-gliding active nav indicator lip (single warm studio-amber accent)
     let pill_y = if motion.nav_pill_init { motion.nav_pill_y } else { nav_item_rect(builtin.to[i64](app.active_view)).y }
-    p.draw_rrect(RRect.uniform(bounds(6.0, pill_y + 11.0, 3.0, 18.0), 1.5), Paint.fill(t.accent_bt))
+    p.draw_rrect(RRect.uniform(bounds(4.0, pill_y + 9.0, 2.5, 16.0), 1.25), Paint.fill(t.accent_bt))
 
     // Quiet sidebar-anchored toast (only visible briefly after an action)
     paint_sidebar_toast(mut p, t, lay, motion, dpi)
 
-    // Quiet footer bus status dot + compact BT Hi-Fi Guard toggle
+    // Quiet footer bus status dot + subtle BT guard toggle
     let bus_r = lay.tick_widget_rect
     let bus_lbl = tr(lang, if engine.bus.tier1_available { "sidebar.bus_ready_t1" } else { "sidebar.bus_ready_t0" })
-    p.draw_circle(SPINE_X + 4.0, bus_r.y + 14.0, 3.0, Paint.fill(if engine.bus.tier1_available { t.accent_bt } else { t.meta_text }))
-    paint_label(mut p, SPINE_X + 14.0, bus_r.y + 14.0, bus_lbl, 11.5, t.meta_text, false)
+    p.draw_circle(SPINE_X + 3.0, bus_r.y + 12.0, 2.6, Paint.fill(if engine.bus.tier1_available { t.accent_bt } else { t.meta_text }))
+    paint_label(mut p, SPINE_X + 12.0, bus_r.y + 12.0, bus_lbl, 10.5, t.meta_text, false)
 
     let hr = lay.hfp_switch_rect
-    paint_label(mut p, SPINE_X, hr.y + hr.h * 0.5, tr(lang, "sidebar.bt_guard_short"), 12.0, t.icon_text, false)
-    paint_clean_switch(mut p, t, bounds(hr.x + hr.w - 38.0, hr.y + 7.0, 34.0, 20.0), engine.hfp.guard_enabled, dpi)
+    paint_label(mut p, SPINE_X, hr.y + hr.h * 0.5, tr(lang, "sidebar.bt_guard_short"), 10.5, t.icon_text, false)
+    paint_clean_switch(mut p, t, bounds(hr.x + hr.w - 30.0, hr.y + 6.0, 28.0, 16.0), engine.hfp.guard_enabled, dpi)
 
-    // 3) Ultra-Minimal Top Bar (Breadcrumb on left; ONLY 中文|EN + Theme + ⌘K on right)
+    // 3) Minimal 44px Top Bar (Breadcrumb left; bare text 中文 · EN + Theme + ⌘K right)
     let tcy = lay.topbar_rect.y + lay.topbar_rect.h * 0.5
     let bc_x = lay.content_rect.x
-    paint_label(mut p, bc_x, tcy, "Sone", 13.5, t.meta_text, false)
-    let slash_x = bc_x + label_width("Sone", 13.5, false) + 8.0
-    paint_label(mut p, slash_x, tcy, "/", 13.5, t.meta_text, false)
+    paint_label(mut p, bc_x, tcy, "Sone", 12.5, t.meta_text, false)
+    let slash_x = bc_x + label_width("Sone", 12.5, false) + 7.0
+    paint_label(mut p, slash_x, tcy, "/", 12.5, t.meta_text, false)
     let active_title = nav_titles[builtin.to[i64](app.active_view)]
-    paint_label(mut p, slash_x + 12.0, tcy, active_title, 14.5, t.primary_text, true)
+    paint_label(mut p, slash_x + 11.0, tcy, active_title, 13.0, t.primary_text, true)
 
-    // Calm segmented language toggle pill (中文 | EN)
+    // Calm bare text language toggle (`中文 · EN` — zero boxed gray pill!)
     let lr = lay.lang_pill_rect
     let zh_on = is_zh(lang)
-    p.draw_rrect(RRect.uniform(lr, 9.0), Paint.fill(t.hover_fill))
-    let half_w = (lr.w - 4.0) * 0.5
-    let seg_r = bounds(if zh_on { lr.x + 2.0 } else { lr.x + 2.0 + half_w }, lr.y + 2.0, half_w, lr.h - 4.0)
-    p.draw_rrect(RRect.uniform(seg_r, 7.0), Paint.fill(if t.is_dark { 0xffffff1c } else { 0xffffffff }))
     let zh_lbl = tr(lang, "topbar.lang_zh")
     let en_lbl = tr(lang, "topbar.lang_en")
-    paint_label(mut p, lr.x + 2.0 + (half_w - label_width(zh_lbl, 11.0, zh_on)) * 0.5, tcy, zh_lbl, 11.0, if zh_on { t.primary_text } else { t.meta_text }, zh_on)
-    paint_label(mut p, lr.x + 2.0 + half_w + (half_w - label_width(en_lbl, 11.0, !zh_on)) * 0.5, tcy, en_lbl, 11.0, if !zh_on { t.primary_text } else { t.meta_text }, !zh_on)
+    let zh_w = label_width(zh_lbl, 11.0, zh_on)
+    let en_w = label_width(en_lbl, 11.0, !zh_on)
+    let dot_w: f32 = 10.0
+    let lx0 = lr.x + (lr.w - (zh_w + dot_w + en_w)) * 0.5
+    paint_label(mut p, lx0, tcy, zh_lbl, 11.0, if zh_on { t.primary_text } else { t.meta_text }, zh_on)
+    paint_label(mut p, lx0 + zh_w + 3.0, tcy, "·", 11.0, t.meta_text, false)
+    paint_label(mut p, lx0 + zh_w + dot_w, tcy, en_lbl, 11.0, if !zh_on { t.primary_text } else { t.meta_text }, !zh_on)
 
     // Minimal 2-icon toolbar: Theme toggle + ⌘K quick search
     let tb_icons: [2]IconId = [
@@ -265,9 +276,9 @@ fn paint_shell_and_views(
         let br = toolbar_btn_rect(lay, bi)
         let is_hov = app.hover_kind == "toolbar" && app.hover_idx == bi
         if is_hov {
-            p.draw_rrect(RRect.uniform(bounds(br.x + 2.0, br.y + 2.0, br.w - 4.0, br.h - 4.0), 8.0), Paint.fill(t.hover_fill))
+            p.draw_rrect(RRect.uniform(bounds(br.x + 2.0, br.y + 2.0, br.w - 4.0, br.h - 4.0), 7.0), Paint.fill(t.hover_fill))
         }
-        paint_icon(mut p, tb_icons[bi], br.x + 10.0, br.y + 10.0, 16.0, if is_hov { t.primary_text } else { t.icon_text }, dpi)
+        paint_icon(mut p, tb_icons[bi], br.x + 8.5, br.y + 8.5, 15.0, if is_hov { t.primary_text } else { t.icon_text }, dpi)
         bi = bi + 1
     }
 
@@ -420,8 +431,8 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
     if !supported() {
         return Err("Native window shell is not supported on this platform")
     }
-    let mut fb_w: u32 = if cfg.width_px >= 640 { cfg.width_px } else { 1440 }
-    let mut fb_h: u32 = if cfg.height_px >= 480 { cfg.height_px } else { 900 }
+    let mut fb_w: u32 = if cfg.width_px >= 320 { cfg.width_px } else { 840 }
+    let mut fb_h: u32 = if cfg.height_px >= 360 { cfg.height_px } else { 580 }
     let mut scale: f32 = 1.0
 
     let win = create(cfg.title, fb_w, fb_h)
@@ -478,6 +489,10 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
 
     let mut zoom = canvas_scale(fb_w, fb_h, scale)
     let mut lay = compute_layout(builtin.lossy_to[f32](fb_w) / zoom, builtin.lossy_to[f32](fb_h) / zoom)
+    // If launching standalone compact popover screenshot (`--width 320 --height 430 --popover`), render cleanly edge-to-edge.
+    if app.popover_open && fb_w <= 420 && fb_h <= 520 {
+        lay.popover_rect = bounds(0.0, 0.0, lay.w, lay.h)
+    }
     motion.retarget_nav(nav_item_rect(builtin.to[i64](app.active_view)).y, true)
 
     // Native Windows 11 System Tray + Borderless Acrylic Flyout (skip in headless screenshot mode)
@@ -488,8 +503,8 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
             TrayFlyoutConfig {
                 tooltip: "Sone Audio",
                 flyout_title: "Sone Quick",
-                flyout_width_px: 360,
-                flyout_height_px: 520,
+                flyout_width_px: 320,
+                flyout_height_px: 420,
                 backdrop_kind: WIN_BACKDROP_ACRYLIC,
                 dark_mode: app.is_dark,
                 close_to_tray: true,
@@ -500,8 +515,8 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
     } else {
         TrayFlyoutHost { state: TrayFlyoutState.new(TrayFlyoutConfig {}) }
     }
-    let fly_w: u32 = 360
-    let fly_h: u32 = 520
+    let fly_w: u32 = 320
+    let fly_h: u32 = 420
     let fly_fb_ptr: usize = if use_live_tray && tray_host.flyout_win != 0 {
         unsafe { kova_pal_calloc(builtin.to[usize](fly_w) * builtin.to[usize](fly_h), 4) }
     } else {
