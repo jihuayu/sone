@@ -12,7 +12,12 @@ package x.sone.ui.app
 import std.fmt.{fmt_i64}
 import std.text.{byte_at, byte_len}
 import x.infra.render.tape_pal.{pal_replay_tape_rgba}
+import x.infra.text.text_pal.{pal_set_text_locale}
 import x.pal.sys.{kova_pal_calloc, kova_pal_free, sb_byte, sb_finish, sb_new}
+import x.sone.i18n.messages.{
+    LANG_AUTO, LANG_EN_US, LANG_ZH_CN, is_zh, parse_lang_pref, resolve_active_lang,
+    toggle_lang, tr,
+}
 import x.sone.model.engine.{SoneEngine}
 import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_COMMUNICATIONS, ROLE_DEFAULT_ALL}
 import x.sone.ui.layout.{
@@ -26,7 +31,7 @@ import x.sone.ui.overlays.{
     paint_onboarding_overlay, paint_routing_dropdown_menu, paint_sidebar_toast,
     paint_toolbar_tooltip, paint_tray_popover_overlay,
 }
-import x.sone.ui.theme.{SoneTheme, paint_concentric_pill, paint_sone_logo}
+import x.sone.ui.theme.{SoneTheme, paint_clean_switch, paint_concentric_pill, paint_sone_logo}
 import x.sone.ui.views_routing.{hit_test_routing_view, paint_routing_view}
 import x.sone.ui.views_studio.{hit_test_studio_view, paint_studio_view}
 import x.sone.ui.views_sync.{hit_test_sync_view, paint_sync_view}
@@ -37,9 +42,6 @@ import x.ui.math_util.{clamp01_f32, min_f32}
 import x.ui.paint.{Affine2D, Paint, Painter, RRect}
 import x.ui.shadcn.components.{bounds, label_width, paint_label}
 import x.ui.shadcn.craft.{SubmenuAimState, ToolbarTooltipGroup}
-import x.ui.shadcn.sidebar_widgets.{
-    paint_discrete_tick_bar, paint_inline_waveform, paint_sidebar_inline_switch,
-}
 import x.ui.shadcn.theme.{alpha_tint}
 import x.ui.tray_flyout.{TrayFlyoutAction, TrayFlyoutConfig, TrayFlyoutHost, TrayFlyoutState}
 import x.ui.window_shell.{
@@ -65,6 +67,7 @@ pub struct SoneAppConfig {
     pub light_mode: bool = false,
     pub reduced_motion: bool = false,
     pub view: String = "studio",
+    pub lang: String = "auto",
     pub show_palette: bool = false,
     pub show_popover: bool = false,
     pub show_onboarding: bool = false,
@@ -85,6 +88,8 @@ pub struct SoneRunStats {
 pub struct SoneApp {
     pub active_view: i32 = VIEW_STUDIO,
     pub is_dark: bool = true,
+    pub lang: String = LANG_EN_US,
+    pub adv_dsp_expanded: bool = false,
     pub palette_open: bool = false,
     pub palette_query: String = "",
     pub palette_sel: i64 = 0,
@@ -185,17 +190,20 @@ fn paint_shell_and_views(
     motion: SoneMotion,
     dpi: f32,
 ) -> SurfaceRect {
-    // 1) Main stage background (luminance step separates sidebar vs canvas — C101/De-Line)
+    // 1) Main stage background (gentle luminance step separates sidebar vs canvas)
     p.draw_rect(bounds(0.0, 0.0, lay.w, lay.h), Paint.fill(t.canvas_bg))
     p.draw_rect(lay.sidebar_rect, Paint.fill(t.sidebar_bg))
-    // Ultra-subtle single hairline divider between sidebar & stage
-    p.draw_rect(bounds(SIDEBAR_W, 0.0, 1.0, lay.h), Paint.fill(t.hairline))
 
-    // 2) Optical Vertical Spine Sidebar (SPINE_X = 20px)
+    // 2) Ultra-Quiet Sidebar (ONLY 3 nav items + tiny footer status dot & BT Guard toggle)
+    let lang = app.lang
     paint_sone_logo(mut p, t, SPINE_X, 29.0, 22.0, dpi)
     paint_label(mut p, SPINE_X + 30.0, 29.0, "Sone", 17.5, t.primary_text, true)
 
-    let nav_titles: [3]String = ["Studio", "Dual-BT sync", "Mic bus & apps"]
+    let nav_titles: [3]String = [
+        tr(lang, "nav.studio"),
+        tr(lang, "nav.sync"),
+        tr(lang, "nav.routing"),
+    ]
     let nav_icons: [3]IconId = [IconId.Sliders, IconId.Activity, IconId.Network]
     let mut ni: i64 = 0
     while ni < NAV_COUNT {
@@ -203,90 +211,74 @@ fn paint_shell_and_views(
         let active = app.active_view == builtin.truncate[i32](ni)
         let hov = app.hover_kind == "nav" && app.hover_idx == ni
         paint_concentric_pill(mut p, t, nr, 12.0, 2.0, active, hov, 0, dpi)
-        let fg = if active { t.primary_text } else if hov { t.primary_text } else { t.icon_text }
-        paint_icon(mut p, nav_icons[ni], SPINE_X + 2.0, nr.y + 12.0, 16.0, fg, dpi)
-        paint_label(mut p, SPINE_X + 28.0, nr.y + 20.0, nav_titles[ni], 13.0, fg, active)
+        let fg = if active || hov { t.primary_text } else { t.icon_text }
+        paint_icon(mut p, nav_icons[ni], SPINE_X + 2.0, nr.y + 12.0, 16.0, if active { t.accent_bt } else { fg }, dpi)
+        paint_label(mut p, SPINE_X + 28.0, nr.y + 20.0, nav_titles[ni], 13.5, fg, active)
         ni = ni + 1
     }
 
-    // Spring-gliding active nav indicator lip
+    // Spring-gliding active nav indicator lip (single calm periwinkle accent)
     let pill_y = if motion.nav_pill_init { motion.nav_pill_y } else { nav_item_rect(builtin.to[i64](app.active_view)).y }
-    p.draw_rrect(RRect.uniform(bounds(6.0, pill_y + 10.0, 3.0, 20.0), 1.5), Paint.fill(t.accent_live))
+    p.draw_rrect(RRect.uniform(bounds(6.0, pill_y + 11.0, 3.0, 18.0), 1.5), Paint.fill(t.accent_bt))
 
-    // Sidebar Micro-Widget 1 (C108): Active Output Live Inline Waveform
-    let wr = lay.wave_widget_rect
-    p.draw_rrect(RRect.uniform(wr, 10.0), Paint.fill(if t.is_dark { 0xffffff07 } else { 0x09090b05 }))
-    paint_label(mut p, wr.x + 12.0, wr.y + 14.0, if engine.sync_running { "Live fan-out" } else { "Output signal" }, 10.5, t.meta_text, false)
-    let w_dot = if engine.sync_running { t.accent_live } else { t.meta_text }
-    p.draw_circle(wr.x + wr.w - 14.0, wr.y + 14.0, 2.8, Paint.fill(w_dot))
-    paint_inline_waveform(mut p, t.base, bounds(wr.x + 12.0, wr.y + 26.0, wr.w - 24.0, 20.0), motion.output_wave, t.accent_live, dpi)
-
-    // Sidebar Micro-Widget 2 (C108): 38-Tick Mechanical Sync Buffer Health Gauge
-    let tr = lay.tick_widget_rect
-    let avg_fill = if engine.sync_targets.len() > 0 { engine.sync_targets[0].buffer_fill_pct } else { 50.0 }
-    paint_label(mut p, tr.x + 4.0, tr.y + 10.0, "Sync buffer health", 10.5, t.meta_text, false)
-    let fill_lbl = fmt_i64(builtin.lossy_to[i64](avg_fill + 0.5)) + "%"
-    paint_label(mut p, tr.x + tr.w - 4.0 - label_width(fill_lbl, 10.5, true), tr.y + 10.0, fill_lbl, 10.5, t.icon_text, true)
-    paint_discrete_tick_bar(mut p, t.base, bounds(tr.x + 4.0, tr.y + 22.0, tr.w - 8.0, 16.0), clamp01_f32(avg_fill / 100.0), 38, t.accent_bt, dpi)
-
-    // Sidebar Micro-Widget 3 (C108): Inline High-Frequency Switches
-    paint_sidebar_inline_switch(
-        mut p, t.base, lay.hfp_switch_rect, IconId.Lock, "BT HFP Guard",
-        motion.hfp_switch, app.hover_kind == "sw_hfp", t.accent_bt, dpi,
-    )
-    paint_sidebar_inline_switch(
-        mut p, t.base, lay.remote_switch_rect, IconId.Network, "Phone Remote",
-        motion.remote_switch, app.hover_kind == "sw_remote", t.accent_live, dpi,
-    )
-
-    // Quiet sidebar-anchored bottom toast
+    // Quiet sidebar-anchored toast (only visible briefly after an action)
     paint_sidebar_toast(mut p, t, lay, motion, dpi)
 
-    // 3) Calm Top Bar (Breadcrumb + Search Trigger + 0px flush ToolbarTooltipGroup)
+    // Quiet footer bus status dot + compact BT Hi-Fi Guard toggle
+    let bus_r = lay.tick_widget_rect
+    let bus_lbl = tr(lang, if engine.bus.tier1_available { "sidebar.bus_ready_t1" } else { "sidebar.bus_ready_t0" })
+    p.draw_circle(SPINE_X + 4.0, bus_r.y + 14.0, 3.0, Paint.fill(if engine.bus.tier1_available { t.accent_bt } else { t.meta_text }))
+    paint_label(mut p, SPINE_X + 14.0, bus_r.y + 14.0, bus_lbl, 11.5, t.meta_text, false)
+
+    let hr = lay.hfp_switch_rect
+    paint_label(mut p, SPINE_X, hr.y + hr.h * 0.5, tr(lang, "sidebar.bt_guard_short"), 12.0, t.icon_text, false)
+    paint_clean_switch(mut p, t, bounds(hr.x + hr.w - 38.0, hr.y + 7.0, 34.0, 20.0), engine.hfp.guard_enabled, dpi)
+
+    // 3) Ultra-Minimal Top Bar (Breadcrumb on left; ONLY 中文|EN + Theme + ⌘K on right)
     let tcy = lay.topbar_rect.y + lay.topbar_rect.h * 0.5
     let bc_x = lay.content_rect.x
     paint_label(mut p, bc_x, tcy, "Sone", 13.5, t.meta_text, false)
-    paint_label(mut p, bc_x + 38.0, tcy, "/", 13.5, t.meta_text, false)
+    let slash_x = bc_x + label_width("Sone", 13.5, false) + 8.0
+    paint_label(mut p, slash_x, tcy, "/", 13.5, t.meta_text, false)
     let active_title = nav_titles[builtin.to[i64](app.active_view)]
-    paint_label(mut p, bc_x + 50.0, tcy, active_title, 15.0, t.primary_text, true)
+    paint_label(mut p, slash_x + 12.0, tcy, active_title, 14.5, t.primary_text, true)
 
-    // Command palette search trigger (quiet translucent pill, bare Ctrl+K hint — C105)
-    let sr = lay.search_trigger_rect
-    p.draw_rrect(RRect.uniform(sr, 9.0), Paint.fill(if app.hover_kind == "search" { t.active_fill } else { t.hover_fill }))
-    paint_icon(mut p, IconId.Search, sr.x + 11.0, sr.y + 8.0, 16.0, t.icon_text, dpi)
-    paint_label(mut p, sr.x + 34.0, sr.y + 16.0, "Jump to...", 12.0, t.meta_text, false)
-    let sc_w = label_width("Ctrl+K", 11.0, false)
-    paint_label(mut p, sr.x + sr.w - 12.0 - sc_w, sr.y + 16.0, "Ctrl+K", 11.0, t.meta_text, false)
+    // Calm segmented language toggle pill (中文 | EN)
+    let lr = lay.lang_pill_rect
+    let zh_on = is_zh(lang)
+    p.draw_rrect(RRect.uniform(lr, 9.0), Paint.fill(t.hover_fill))
+    let half_w = (lr.w - 4.0) * 0.5
+    let seg_r = bounds(if zh_on { lr.x + 2.0 } else { lr.x + 2.0 + half_w }, lr.y + 2.0, half_w, lr.h - 4.0)
+    p.draw_rrect(RRect.uniform(seg_r, 7.0), Paint.fill(if t.is_dark { 0xffffff1c } else { 0xffffffff }))
+    let zh_lbl = tr(lang, "topbar.lang_zh")
+    let en_lbl = tr(lang, "topbar.lang_en")
+    paint_label(mut p, lr.x + 2.0 + (half_w - label_width(zh_lbl, 11.0, zh_on)) * 0.5, tcy, zh_lbl, 11.0, if zh_on { t.primary_text } else { t.meta_text }, zh_on)
+    paint_label(mut p, lr.x + 2.0 + half_w + (half_w - label_width(en_lbl, 11.0, !zh_on)) * 0.5, tcy, en_lbl, 11.0, if !zh_on { t.primary_text } else { t.meta_text }, !zh_on)
 
-    // Flush 0px-gap 36x36 toolbar icon strip
-    let tb_icons: [5]IconId = [
+    // Minimal 2-icon toolbar: Theme toggle + ⌘K quick search
+    let tb_icons: [2]IconId = [
         if t.is_dark { IconId.Sun } else { IconId.Moon },
-        IconId.Activity,
-        IconId.Command,
-        IconId.Settings,
-        IconId.Network,
+        IconId.Search,
     ]
     let mut bi: i64 = 0
     while bi < TOOLBAR_COUNT {
         let br = toolbar_btn_rect(lay, bi)
-        let is_active = (bi == 1 && engine.calib_running) || (bi == 2 && app.popover_open) || (bi == 3 && app.onboarding_open) || (bi == 4 && engine.remote_running)
         let is_hov = app.hover_kind == "toolbar" && app.hover_idx == bi
-        if is_active || is_hov {
-            p.draw_rrect(RRect.uniform(bounds(br.x + 2.0, br.y + 2.0, br.w - 4.0, br.h - 4.0), 8.0), Paint.fill(if is_active { alpha_tint(t.accent_bt, 30) } else { t.hover_fill }))
+        if is_hov {
+            p.draw_rrect(RRect.uniform(bounds(br.x + 2.0, br.y + 2.0, br.w - 4.0, br.h - 4.0), 8.0), Paint.fill(t.hover_fill))
         }
-        let ic_col = if is_active { t.accent_bt } else if is_hov { t.primary_text } else { t.icon_text }
-        paint_icon(mut p, tb_icons[bi], br.x + 10.0, br.y + 10.0, 16.0, ic_col, dpi)
+        paint_icon(mut p, tb_icons[bi], br.x + 10.0, br.y + 10.0, 16.0, if is_hov { t.primary_text } else { t.icon_text }, dpi)
         bi = bi + 1
     }
 
     // 4) Active Content View
     let mut menu_rect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     if app.active_view == VIEW_STUDIO {
-        paint_studio_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+        paint_studio_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, app.adv_dsp_expanded, lang, dpi)
     } else if app.active_view == VIEW_SYNC {
-        paint_sync_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+        paint_sync_view(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, lang, dpi)
     } else {
-        paint_routing_view(mut p, t, lay, engine, app.hover_kind, app.hover_idx, app.dropdown_app_idx, dpi)
+        paint_routing_view(mut p, t, lay, engine, app.hover_kind, app.hover_idx, app.dropdown_app_idx, lang, dpi)
         if app.dropdown_app_idx >= 0 && app.dropdown_app_idx < engine.sessions.len() {
             menu_rect = paint_routing_dropdown_menu(
                 mut p, t, app.dropdown_anchor, engine,
@@ -298,13 +290,13 @@ fn paint_shell_and_views(
 
     // 5) Overlays (Command Palette, Tray Quick-Switch Popover, Onboarding Wizard, Tooltips)
     if app.palette_open {
-        paint_command_palette_overlay(mut p, t, lay, engine, app.palette_query, app.palette_sel, app.palette_hover, dpi)
+        paint_command_palette_overlay(mut p, t, lay, engine, app.palette_query, app.palette_sel, app.palette_hover, lang, dpi)
     } else if app.popover_open {
-        paint_tray_popover_overlay(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, dpi)
+        paint_tray_popover_overlay(mut p, t, lay, engine, motion, app.hover_kind, app.hover_idx, lang, dpi)
     } else if app.onboarding_open {
-        paint_onboarding_overlay(mut p, t, lay, engine, app.onboarding_step, app.onboarding_intent, app.intent_assets, dpi)
+        paint_onboarding_overlay(mut p, t, lay, engine, app.onboarding_step, app.onboarding_intent, app.intent_assets, lang, dpi)
     } else {
-        paint_toolbar_tooltip(mut p, t, lay, app.tooltip, dpi)
+        paint_toolbar_tooltip(mut p, t, lay, app.tooltip, lang, dpi)
     }
 
     return menu_rect
@@ -360,7 +352,7 @@ fn render_flyout_frame(
     let theme = SoneTheme.from_dark(app.is_dark)
     let mut fly_lay = compute_layout(w, h)
     fly_lay.popover_rect = bounds(0.0, 0.0, w, h)
-    paint_tray_popover_overlay(mut p, theme, fly_lay, engine, motion, "", -1, 1.0)
+    paint_tray_popover_overlay(mut p, theme, fly_lay, engine, motion, "", -1, app.lang, 1.0)
     let rec = p.finish() catch { return false }
     let tape = rec.into_tape_bytes() catch { return false }
     let slice = tape.as_slice()
@@ -373,31 +365,47 @@ fn render_flyout_frame(
 }
 
 @io
+fn switch_app_lang(mut app: SoneApp, mut engine: SoneEngine, mut motion: SoneMotion, next_lang: String, now_ms: u64) -> void {
+    let resolved = if next_lang == LANG_ZH_CN { LANG_ZH_CN } else { LANG_EN_US }
+    if resolved == app.lang { return }
+    app.lang = resolved
+    let _ = engine.set_lang_pref(resolved)
+    pal_set_text_locale(resolved)
+    if !engine.demo_mode {
+        let _ = engine.save_config("")
+    }
+    motion.push_toast(TOAST_INFO, tr(resolved, if resolved == LANG_ZH_CN { "toast.lang_zh" } else { "toast.lang_en" }), now_ms)
+}
+
+@io
 fn execute_palette_choice(mut app: SoneApp, mut engine: SoneEngine, mut motion: SoneMotion, idx: i64, now_ms: u64) -> void {
     let t = SoneTheme.from_dark(app.is_dark)
-    let items = build_palette_items(engine, t, app.palette_query)
+    let lang = app.lang
+    let items = build_palette_items(engine, t, app.palette_query, lang)
     if idx < 0 || idx >= items.len() { return }
     let chosen = items[idx]
-    if chosen.title == "Mute global microphone" || chosen.title == "Unmute global microphone" {
+    if chosen.title == tr(lang, "pal.act_mute") || chosen.title == tr(lang, "pal.act_unmute") {
         let muted = engine.toggle_global_mic_mute()
-        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
-    } else if chosen.title == "Cycle favorite microphone" {
-        let name = engine.cycle_favorite_mic()
-        motion.push_toast(TOAST_SUCCESS, "Switched mic to " + name, now_ms)
-    } else if chosen.title == "Start Dual-Bluetooth sync" || chosen.title == "Stop Dual-Bluetooth sync" {
+        motion.push_toast(TOAST_INFO, tr(lang, if muted { "toast.mic_muted" } else { "toast.mic_live" }), now_ms)
+    } else if chosen.title == tr(lang, "pal.act_cycle_mic") {
+        let _ = engine.cycle_favorite_mic()
+        motion.push_toast(TOAST_SUCCESS, tr(lang, "toast.mic_switched"), now_ms)
+    } else if chosen.title == tr(lang, "pal.act_sync_start") || chosen.title == tr(lang, "pal.act_sync_stop") {
         if engine.sync_running {
             engine.stop_sync()
-            motion.push_toast(TOAST_INFO, "Dual-BT sync stopped", now_ms)
+            motion.push_toast(TOAST_INFO, tr(lang, "toast.sync_stopped"), now_ms)
         } else {
             let _ = engine.start_sync()
-            motion.push_toast(TOAST_SUCCESS, "Dual-BT sync started", now_ms)
+            motion.push_toast(TOAST_SUCCESS, tr(lang, "toast.sync_started"), now_ms)
         }
+    } else if chosen.title == tr(lang, "pal.act_lang") {
+        switch_app_lang(mut app, mut engine, mut motion, toggle_lang(lang), now_ms)
     } else {
         let mut i: i64 = 0
         while i < engine.endpoints.len() {
             if engine.endpoints[i].name == chosen.title {
                 let _ = engine.set_default_endpoint(engine.endpoints[i].id, ROLE_DEFAULT_ALL)
-                motion.push_toast(TOAST_SUCCESS, "Default set: " + chosen.title, now_ms)
+                motion.push_toast(TOAST_SUCCESS, tr(lang, "toast.default_set") + ": " + chosen.title, now_ms)
                 break
             }
             i = i + 1
@@ -420,10 +428,22 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
     if win == 0 { return Err("Failed to create Sone desktop window") }
 
     let mut engine = if cfg.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
+    let cli_pref = parse_lang_pref(cfg.lang)
+    let initial_lang = if cli_pref != LANG_AUTO {
+        resolve_active_lang(cli_pref)
+    } else if !cfg.demo {
+        resolve_active_lang(engine.locale_pref)
+    } else {
+        resolve_active_lang(LANG_AUTO)
+    }
+    engine.lang = initial_lang
+    pal_set_text_locale(initial_lang)
+
     let (loaded_assets, im_q, im_d, im_v, im_a) = load_intent_assets()
     let mut app = SoneApp {
         active_view: parse_view_name(cfg.view),
         is_dark: !cfg.light_mode,
+        lang: initial_lang,
         palette_open: cfg.show_palette,
         popover_open: cfg.show_popover,
         onboarding_open: cfg.show_onboarding,
@@ -437,7 +457,6 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
     let mut motion = SoneMotion.new(
         cfg.reduced_motion || system_reduced_motion(),
         engine.hfp.guard_enabled,
-        engine.remote_running,
         delay_a,
         delay_b,
     )
@@ -535,7 +554,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
             if ok {
                 app.dropdown_menu_rect = menu_r
                 let _ = unsafe { kova_win_present_rgba_dirty(win, fb_ptr, fb_w, fb_h, 0, fb_h) }
-                sync_generic_chrome(win, lay.w, lay.h, app.is_dark, cfg.title)
+                sync_generic_chrome(win, lay.w, lay.h, app.is_dark, tr(app.lang, "app.title"))
                 stats.frames_rendered = stats.frames_rendered + 1
             }
             dirty = false
@@ -583,7 +602,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                     _ => {},
                 }
                 if fev.kind == WIN_EV_MOUSE_DOWN && fev.mouse_button == WIN_MOUSE_LEFT {
-                    let ph = hit_test_tray_popover(fly_lay, engine, fev.mouse_x, fev.mouse_y)
+                    let ph = hit_test_tray_popover(fly_lay, engine, app.lang, fev.mouse_x, fev.mouse_y)
                     if ph.kind == "pop_open" {
                         let _ = tray_host.open_main()
                         motion.set_window_visible(true)
@@ -594,6 +613,10 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         dirty = true
                     } else if ph.kind == "pop_mic" {
                         let _ = engine.set_default_endpoint(ph.id, ROLE_DEFAULT_ALL)
+                        fly_dirty = true
+                        dirty = true
+                    } else if ph.kind == "pop_out_vol" && ph.slot_idx >= 0 {
+                        let _ = engine.set_endpoint_volume(ph.id, ph.value)
                         fly_dirty = true
                         dirty = true
                     } else if ph.kind == "pop_sync_toggle" {
@@ -691,7 +714,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                     dirty = true
                 } else if !app.palette_open && (ev.key_code == 77 || ev.key_code == 109) {
                     let muted = engine.toggle_global_mic_mute()
-                    motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+                    motion.push_toast(TOAST_INFO, tr(app.lang, if muted { "toast.mic_muted" } else { "toast.mic_live" }), now_ms)
                     dirty = true
                 }
             } else if ev.kind == WIN_EV_TEXT && app.palette_open {
@@ -718,20 +741,26 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
 
                 // Active drag slider handling
                 if app.dragging_kind == "ep_vol" && app.dragging_idx >= 0 && app.dragging_idx < engine.endpoints.len() {
-                    let sh = hit_test_studio_view(lay, engine, mx, my)
+                    let sh = hit_test_studio_view(lay, engine, app.adv_dsp_expanded, app.lang, mx, my)
                     if sh.kind == "ep_vol" {
                         let _ = engine.set_endpoint_volume(engine.endpoints[app.dragging_idx].id, sh.value)
                         dirty = true
                     }
                 } else if app.dragging_kind == "sync_vol" && app.dragging_idx >= 0 {
-                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    let sh = hit_test_sync_view(lay, engine, app.lang, mx, my)
                     if sh.kind == "sync_vol" && sh.slot_idx == app.dragging_idx {
                         let t0 = engine.sync_targets[app.dragging_idx]
                         let _ = engine.update_sync_target(app.dragging_idx, sh.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
                         dirty = true
                     }
+                } else if app.dragging_kind == "sync_master_vol" {
+                    let sh = hit_test_sync_view(lay, engine, app.lang, mx, my)
+                    if sh.kind == "sync_master_vol" {
+                        let _ = engine.set_sync_master_volume(sh.value)
+                        dirty = true
+                    }
                 } else if app.dragging_kind == "sync_delay" && app.dragging_idx >= 0 {
-                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    let sh = hit_test_sync_view(lay, engine, app.lang, mx, my)
                     if sh.kind == "sync_delay" && sh.slot_idx == app.dragging_idx {
                         let t0 = engine.sync_targets[app.dragging_idx]
                         let _ = engine.update_sync_target(app.dragging_idx, t0.gain_scalar, t0.muted, sh.value, t0.asrc_enabled)
@@ -742,7 +771,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         dirty = true
                     }
                 } else if app.palette_open {
-                    let hi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, mx, my)
+                    let hi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, app.lang, mx, my)
                     if hi != app.palette_hover { app.palette_hover = hi; dirty = true }
                 } else if app.dropdown_app_idx >= 0 {
                     let _ = app.aim_guard.should_switch(-1, mx, my)
@@ -772,22 +801,24 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         app.palette_open = false
                         app.palette_query = ""
                     } else {
-                        let pi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, mx, my)
+                        let pi = hit_test_palette_overlay(lay, engine, SoneTheme.from_dark(app.is_dark), app.palette_query, app.lang, mx, my)
                         if pi >= 0 { execute_palette_choice(mut app, mut engine, mut motion, pi, now_ms) }
                     }
                     dirty = true
                     continue
                 }
                 if app.popover_open {
-                    let ph = hit_test_tray_popover(lay, engine, mx, my)
+                    let ph = hit_test_tray_popover(lay, engine, app.lang, mx, my)
                     if ph.kind == "outside" || ph.kind == "pop_open" {
                         app.popover_open = false
                     } else if ph.kind == "pop_mute" {
                         let muted = engine.toggle_global_mic_mute()
-                        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
+                        motion.push_toast(TOAST_INFO, tr(app.lang, if muted { "toast.mic_muted" } else { "toast.mic_live" }), now_ms)
                     } else if ph.kind == "pop_mic" {
                         let _ = engine.set_default_endpoint(ph.id, ROLE_DEFAULT_ALL)
-                        motion.push_toast(TOAST_SUCCESS, "Microphone switched", now_ms)
+                        motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.mic_switched"), now_ms)
+                    } else if ph.kind == "pop_out_vol" && ph.slot_idx >= 0 {
+                        let _ = engine.set_endpoint_volume(ph.id, ph.value)
                     } else if ph.kind == "pop_sync_toggle" {
                         if engine.sync_running { engine.stop_sync() } else { let _ = engine.start_sync() }
                     } else if ph.kind == "pop_vol" && ph.slot_idx >= 0 {
@@ -803,13 +834,13 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         )
                     } else if ph.kind == "pop_scene" {
                         let _ = engine.apply_profile(ph.id)
-                        motion.push_toast(TOAST_SUCCESS, "Scene applied", now_ms)
+                        motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.scene_applied"), now_ms)
                     }
                     dirty = true
                     continue
                 }
                 if app.onboarding_open {
-                    let oh = hit_test_onboarding(lay, app.onboarding_step, mx, my)
+                    let oh = hit_test_onboarding(lay, app.onboarding_step, app.lang, mx, my)
                     if oh.kind == "close" || oh.kind == "skip" { app.onboarding_open = false }
                     else if oh.kind == "intent" { app.onboarding_intent = oh.intent }
                     else if oh.kind == "back" && app.onboarding_step > 0 { app.onboarding_step = app.onboarding_step - 1 }
@@ -820,7 +851,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         app.active_view = parse_view_name(land_view)
                         motion.retarget_nav(nav_item_rect(builtin.to[i64](app.active_view)).y, false)
                         app.onboarding_open = false
-                        motion.push_toast(TOAST_SUCCESS, "Preset applied", now_ms)
+                        motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.preset_applied"), now_ms)
                     }
                     dirty = true
                     continue
@@ -831,7 +862,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                     if rect_contains(app.dropdown_menu_rect, mx, my) && app.dropdown_hover >= 0 && app.dropdown_hover < engine.endpoints.len() {
                         let pid = engine.sessions[app.dropdown_app_idx].pid
                         let _ = engine.set_app_route(pid, FLOW_RENDER, engine.endpoints[app.dropdown_hover].id)
-                        motion.push_toast(TOAST_SUCCESS, "App output routed", now_ms)
+                        motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.app_routed"), now_ms)
                     }
                     app.dropdown_app_idx = -1
                     app.aim_guard.close()
@@ -854,67 +885,54 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                 }
                 if handled { continue }
 
-                // Sidebar inline switches
+                // Sidebar inline switch (BT HFP Guard)
                 if rect_contains(lay.hfp_switch_rect, mx, my) {
                     let _ = engine.set_bt_hfp_guard(!engine.hfp.guard_enabled, engine.hfp.preferred_mic_id)
-                    motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
-                    motion.push_toast(TOAST_INFO, if engine.hfp.guard_enabled { "BT HFP guard armed" } else { "BT HFP guard paused" }, now_ms)
-                    dirty = true
-                    continue
-                }
-                if rect_contains(lay.remote_switch_rect, mx, my) {
-                    engine.remote_running = !engine.remote_running
-                    motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
-                    motion.push_toast(TOAST_INFO, if engine.remote_running { "Phone remote online" } else { "Phone remote standby" }, now_ms)
+                    motion.sync_switches(engine.hfp.guard_enabled)
+                    motion.push_toast(TOAST_INFO, tr(app.lang, if engine.hfp.guard_enabled { "toast.hfp_armed" } else { "toast.hfp_paused" }), now_ms)
                     dirty = true
                     continue
                 }
 
-                // Top bar search trigger & toolbar buttons
-                if rect_contains(lay.search_trigger_rect, mx, my) {
-                    app.palette_open = true
-                    app.palette_sel = 0
+                // Top bar language toggle pill (中文 | EN)
+                if rect_contains(lay.lang_pill_rect, mx, my) {
+                    let mid = lay.lang_pill_rect.x + lay.lang_pill_rect.w * 0.5
+                    let next_lang = if mx < mid { LANG_ZH_CN } else { LANG_EN_US }
+                    let target = if next_lang == app.lang { toggle_lang(app.lang) } else { next_lang }
+                    switch_app_lang(mut app, mut engine, mut motion, target, now_ms)
                     dirty = true
                     continue
                 }
+
+                // Top bar toolbar buttons (0 = Theme, 1 = Quick search Ctrl+K)
                 let tb = hit_toolbar_btn(lay, mx, my)
                 if tb >= 0 {
                     if tb == 0 { app.is_dark = !app.is_dark }
-                    else if tb == 1 {
-                        let _ = engine.toggle_calib_pulse(engine.calib_bpm)
-                        motion.calib_active = engine.calib_running
-                        motion.calib_bpm = engine.calib_bpm
-                    } else if tb == 2 { app.popover_open = !app.popover_open }
-                    else if tb == 3 { app.onboarding_open = true; app.onboarding_step = 0 }
-                    else if tb == 4 {
-                        app.active_view = VIEW_SYNC
-                        motion.retarget_nav(nav_item_rect(1).y, false)
-                    }
+                    else { app.palette_open = true; app.palette_sel = 0 }
                     dirty = true
                     continue
                 }
 
                 // Active View hit-tests
                 if app.active_view == VIEW_STUDIO {
-                    let sh = hit_test_studio_view(lay, engine, mx, my)
-                    if sh.kind == "profile" {
-                        let _ = engine.apply_profile(sh.id)
-                        motion.push_toast(TOAST_SUCCESS, "Profile applied", now_ms)
-                    } else if sh.kind == "hfp_toggle" {
+                    let sh = hit_test_studio_view(lay, engine, app.adv_dsp_expanded, app.lang, mx, my)
+                    if sh.kind == "hfp_toggle" {
                         let _ = engine.set_bt_hfp_guard(!engine.hfp.guard_enabled, engine.hfp.preferred_mic_id)
-                        motion.sync_switches(engine.hfp.guard_enabled, engine.remote_running)
+                        motion.sync_switches(engine.hfp.guard_enabled)
+                    } else if sh.kind == "out_mute" {
+                        let ep = engine.endpoints[sh.idx]
+                        let _ = engine.set_endpoint_mute(sh.id, !ep.muted)
                     } else if sh.kind == "global_mute" {
                         let muted = engine.toggle_global_mic_mute()
-                        motion.push_toast(TOAST_INFO, if muted { "Microphone muted" } else { "Microphone live" }, now_ms)
-                    } else if sh.kind == "cycle_mic" {
-                        let mname = engine.cycle_favorite_mic()
-                        motion.push_toast(TOAST_SUCCESS, "Active mic: " + mname, now_ms)
+                        motion.push_toast(TOAST_INFO, tr(app.lang, if muted { "toast.mic_muted" } else { "toast.mic_live" }), now_ms)
+                    } else if sh.kind == "adv_toggle" {
+                        app.adv_dsp_expanded = !app.adv_dsp_expanded
                     } else if sh.kind == "set_default" {
                         let _ = engine.set_default_endpoint(sh.id, ROLE_DEFAULT_ALL)
-                        motion.push_toast(TOAST_SUCCESS, "Default device updated", now_ms)
+                        motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.default_updated"), now_ms)
                     } else if sh.kind == "set_comms" {
                         let _ = engine.set_default_endpoint(sh.id, ROLE_COMMUNICATIONS)
-                        motion.push_toast(TOAST_INFO, "Comms device updated", now_ms)
+                        motion.push_toast(TOAST_INFO, tr(app.lang, "toast.comms_updated"), now_ms)
                     } else if sh.kind == "ep_vol" {
                         let _ = engine.set_endpoint_volume(sh.id, sh.value)
                         app.dragging_kind = "ep_vol"
@@ -942,7 +960,7 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                     }
                     if sh.kind != "" { dirty = true }
                 } else if app.active_view == VIEW_SYNC {
-                    let sh = hit_test_sync_view(lay, engine, mx, my)
+                    let sh = hit_test_sync_view(lay, engine, app.lang, mx, my)
                     if sh.kind == "sync_toggle" {
                         if engine.sync_running { engine.stop_sync() } else { let _ = engine.start_sync() }
                         motion.set_audio_active(engine.sync_running)
@@ -954,6 +972,25 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         let _ = engine.update_sync_target(sh.slot_idx, sh.value, t0.muted, t0.delay_ms, t0.asrc_enabled)
                         app.dragging_kind = "sync_vol"
                         app.dragging_idx = sh.slot_idx
+                    } else if sh.kind == "sync_master_vol" {
+                        let _ = engine.set_sync_master_volume(sh.value)
+                        app.dragging_kind = "sync_master_vol"
+                    } else if sh.kind == "sync_preset" && engine.sync_targets.len() >= 2 {
+                        let da: f32 = if sh.slot_idx == 1 { 38.0 } else if sh.slot_idx == 2 { 65.0 } else { 0.0 }
+                        let db: f32 = if sh.slot_idx == 1 { 12.0 } else { 0.0 }
+                        let t0 = engine.sync_targets[0]
+                        let t1 = engine.sync_targets[1]
+                        let _ = engine.update_sync_target(0, t0.gain_scalar, t0.muted, da, t0.asrc_enabled)
+                        let _ = engine.update_sync_target(1, t1.gain_scalar, t1.muted, db, t1.asrc_enabled)
+                        motion.sync_delays(builtin.lossy_to[i64](da + 0.5), builtin.lossy_to[i64](db + 0.5))
+                        motion.push_toast(TOAST_INFO, tr(app.lang, "toast.preset_offset_applied"), now_ms)
+                    } else if sh.kind == "sync_reset" && engine.sync_targets.len() >= 2 {
+                        let t0 = engine.sync_targets[0]
+                        let t1 = engine.sync_targets[1]
+                        let _ = engine.update_sync_target(0, t0.gain_scalar, t0.muted, 0.0, t0.asrc_enabled)
+                        let _ = engine.update_sync_target(1, t1.gain_scalar, t1.muted, 0.0, t1.asrc_enabled)
+                        motion.sync_delays(0, 0)
+                        motion.push_toast(TOAST_INFO, tr(app.lang, "toast.offsets_reset"), now_ms)
                     } else if sh.kind == "sync_delay" && sh.slot_idx >= 0 && sh.slot_idx < engine.sync_targets.len() {
                         let t0 = engine.sync_targets[sh.slot_idx]
                         let _ = engine.update_sync_target(sh.slot_idx, t0.gain_scalar, t0.muted, sh.value, t0.asrc_enabled)
@@ -978,14 +1015,14 @@ pub fn run_sone_app(cfg: SoneAppConfig) -> Result[SoneRunStats, String] {
                         let _ = engine.toggle_calib_pulse(engine.calib_bpm)
                         motion.calib_active = engine.calib_running
                         motion.calib_bpm = engine.calib_bpm
-                        motion.push_toast(if engine.calib_running { TOAST_WARNING } else { TOAST_INFO }, if engine.calib_running { "Calibration pulse active" } else { "Calibration stopped" }, now_ms)
+                        motion.push_toast(if engine.calib_running { TOAST_WARNING } else { TOAST_INFO }, tr(app.lang, if engine.calib_running { "toast.calib_started" } else { "toast.calib_stopped" }), now_ms)
                     }
                     if sh.kind != "" { dirty = true }
                 } else {
                     let rh = hit_test_routing_view(lay, engine, mx, my)
                     if rh.kind == "tier" {
                         match engine.set_bus_tier(rh.tier) {
-                            Ok(_) => { motion.push_toast(TOAST_SUCCESS, "Virtual bus tier updated", now_ms) },
+                            Ok(_) => { motion.push_toast(TOAST_SUCCESS, tr(app.lang, "toast.tier_updated"), now_ms) },
                             Err(msg) => { motion.push_toast(TOAST_WARNING, msg, now_ms) },
                         }
                     } else if rh.kind == "app_dd" {

@@ -431,8 +431,31 @@ int32_t sone_pal_tray_poll_action(void) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Filesystem, Clock & CSPRNG Utilities                                       */
+/* Locale, Filesystem, Clock & CSPRNG Utilities                               */
 /* -------------------------------------------------------------------------- */
+
+char *sone_pal_os_locale(size_t *out_len) {
+    wchar_t wloc[96];
+    wloc[0] = L'\0';
+    int n = GetUserDefaultLocaleName(wloc, 96);
+    if (n <= 1) {
+        if (out_len) *out_len = 0u;
+        return NULL;
+    }
+    char utf8[192];
+    int ulen = sone_pal_internal_wide_to_utf8(wloc, utf8, sizeof(utf8));
+    if (ulen <= 0) {
+        if (out_len) *out_len = 0u;
+        return NULL;
+    }
+    char *ret = (char *)malloc((size_t)ulen + 1u);
+    if (ret) {
+        memcpy(ret, utf8, (size_t)ulen);
+        ret[ulen] = '\0';
+    }
+    if (out_len) *out_len = ret ? (size_t)ulen : 0u;
+    return ret;
+}
 
 char *sone_pal_app_data_dir(size_t *out_len) {
     wchar_t base[MAX_PATH];

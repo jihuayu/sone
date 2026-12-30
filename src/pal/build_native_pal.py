@@ -36,7 +36,6 @@ WIN_AUDIO_AND_UI_LIBS = [
     "propsys.lib",
     "uuid.lib",
     "user32.lib",
-    "ws2_32.lib",
     "winmm.lib",
     # Native D2D / DWrite / D3D11 / DComp / Window Shell
     "d2d1.lib",
@@ -66,7 +65,6 @@ WIN_TEST_LIBS = [
     "propsys.lib",
     "uuid.lib",
     "user32.lib",
-    "ws2_32.lib",
     "winmm.lib",
     "shell32.lib",
     "advapi32.lib",
@@ -85,7 +83,6 @@ ALLOWED_SYSTEM_DLL_PREFIXES = (
     "avrt.dll",
     "mmdevapi.dll",
     "propsys.dll",
-    "ws2_32.dll",
     "winmm.dll",
     "d2d1.dll",
     "dwrite.dll",
@@ -524,7 +521,7 @@ def main() -> int:
         help="Build Sone executable linked with sone_audio_pal + window shell",
     )
     parser.add_argument("--run-c-tests", action="store_true", help="Compile and run C11 DSP/sync tests")
-    parser.add_argument("--run-kova-tests", action="store_true", help="Run all Kova unit & B/S tests")
+    parser.add_argument("--run-kova-tests", action="store_true", help="Run all Kova unit & UI craft tests")
     parser.add_argument("--verify-zero-dll", metavar="EXE", help="Verify 0 external DLLs via dumpbin")
     args = parser.parse_args()
 

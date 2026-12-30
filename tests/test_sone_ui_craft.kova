@@ -18,7 +18,7 @@ import x.ui.shadcn.craft.{
 
 @test("C101: concentric radii obey r_inner = max(2, r_outer - inset)")
 fn test_c101_concentric_radii() -> void {
-    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 8.0)
+    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 10.0)
     assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 10.0)
     assert(concentric_radius(CRAFT_PALETTE_OUTER_RADIUS, CRAFT_PALETTE_INSET) == 8.0)
     assert(concentric_radius(4.0, 10.0) == 2.0)
@@ -26,7 +26,7 @@ fn test_c101_concentric_radii() -> void {
 
 @test("C102/C103: palette uses flush 0px search, 40px rows, whitespace group gaps")
 fn test_palette_craft_config() -> void {
-    let cfg = palette_config()
+    let cfg = palette_config("en-US")
     assert(cfg.row_height == CRAFT_ROW_HEIGHT)
     assert(cfg.row_height == 40.0)
     assert(cfg.group_gap_y >= 10.0)
@@ -51,7 +51,7 @@ fn test_luminance_tiers() -> void {
 @test("C108: sidebar micro-widget count strictly <= 3")
 fn test_c108_sidebar_restraint() -> void {
     assert(SIDEBAR_WIDGET_COUNT <= 3)
-    assert(SIDEBAR_WIDGET_COUNT == 3)
+    assert(SIDEBAR_WIDGET_COUNT == 1)
 }
 
 @test("ToolbarTooltipGroup 4 golden rules: 400ms cold, 0ms warm, 300ms grace, 0ms click dismiss, 8px clamp")
@@ -113,7 +113,7 @@ fn test_safe_triangle_aim_guard() -> void {
 
 @test("SoneMotion settles strictly to WAIT_INFINITE and snaps in 1 frame under reduce_motion")
 fn test_motion_zero_idle_and_reduce_motion() -> void {
-    let mut m = SoneMotion.new(false, true, false, 0, 24)
+    let mut m = SoneMotion.new(false, true, 0, 24)
     assert(m.is_at_rest())
     assert(m.next_wait_ms(100, 0, 0, false) == WAIT_INFINITE_MS)
 
@@ -126,12 +126,11 @@ fn test_motion_zero_idle_and_reduce_motion() -> void {
     assert(m.next_wait_ms(100, 0, 0, true) == WAIT_INFINITE_MS)
 
     // Reduced motion snaps in 1 frame and returns false
-    let mut mr = SoneMotion.new(true, false, false, 0, 0)
-    mr.sync_switches(true, true)
+    let mut mr = SoneMotion.new(true, false, 0, 0)
+    mr.sync_switches(true)
     mr.sync_delays(42, 180)
     assert(!mr.step(16.0, 200))
     assert(mr.hfp_switch.thumb_t == 1.0)
-    assert(mr.remote_switch.thumb_t == 1.0)
     assert(mr.delay_counter_a.is_at_rest())
     assert(mr.delay_counter_b.is_at_rest())
     assert(mr.is_at_rest())
@@ -166,4 +165,16 @@ fn test_cli_arg_parsing() -> void {
     let a6 = ["sone", "--demo", "--onboarding", "--intent", "dual_cinema", "--step", "2"]
     let p6 = parse_cli_args(a6[0..7])
     assert(p6.show_onboarding && p6.onboarding_intent == "dual_cinema" && p6.onboarding_step == 1)
+
+    let a7 = ["sone", "--demo", "--lang", "zh", "--view", "sync"]
+    let p7 = parse_cli_args(a7[0..6])
+    assert(p7.lang == "zh-CN" && p7.view == "sync")
+
+    let a8 = ["sone", "--lang", "en"]
+    let p8 = parse_cli_args(a8[0..3])
+    assert(p8.lang == "en-US")
+
+    let a9 = ["sone", "--lang", "auto"]
+    let p9 = parse_cli_args(a9[0..3])
+    assert(p9.lang == "auto")
 }

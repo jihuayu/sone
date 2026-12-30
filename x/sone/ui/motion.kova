@@ -31,7 +31,6 @@ pub struct SoneMotion {
     // Strictly <= 3 sidebar micro-widgets (C108)
     pub output_wave: InlineWaveState = InlineWaveState {},
     pub hfp_switch: SidebarSwitchState = SidebarSwitchState {},
-    pub remote_switch: SidebarSwitchState = SidebarSwitchState {},
 
     // Mechanical odometer ms readouts for Dual-BT Sync (Listener A & B)
     pub delay_counter_a: RollingCounter = RollingCounter {},
@@ -63,14 +62,13 @@ pub struct SoneMotion {
 }
 
 impl SoneMotion {
-    pub fn new(reduce_motion: bool, hfp_on: bool, remote_on: bool, delay_a_ms: i64, delay_b_ms: i64) -> SoneMotion {
+    pub fn new(reduce_motion: bool, hfp_on: bool, delay_a_ms: i64, delay_b_ms: i64) -> SoneMotion {
         return SoneMotion {
             reduce_motion: reduce_motion,
             window_visible: true,
             metering_enabled: true,
             output_wave: InlineWaveState {},
             hfp_switch: SidebarSwitchState.new(hfp_on),
-            remote_switch: SidebarSwitchState.new(remote_on),
             delay_counter_a: RollingCounter.new(delay_a_ms),
             delay_counter_b: RollingCounter.new(delay_b_ms),
         }
@@ -83,7 +81,6 @@ impl SoneMotion {
             self.nav_pill_vel = 0.0
             let _ = self.output_wave.step(0.0, true)
             let _ = self.hfp_switch.step(0.0, true)
-            let _ = self.remote_switch.step(0.0, true)
             let _ = self.delay_counter_a.step(0.0, true)
             let _ = self.delay_counter_b.step(0.0, true)
         }
@@ -121,9 +118,8 @@ impl SoneMotion {
         self.toast_expire_ms = now_ms + TOAST_TTL_MS
     }
 
-    pub fn sync_switches(mut self, hfp_on: bool, remote_on: bool) -> void {
+    pub fn sync_switches(mut self, hfp_on: bool) -> void {
         self.hfp_switch.set_checked(hfp_on, self.reduce_motion)
-        self.remote_switch.set_checked(remote_on, self.reduce_motion)
     }
 
     pub fn sync_delays(mut self, delay_a_ms: i64, delay_b_ms: i64) -> void {
@@ -176,7 +172,6 @@ impl SoneMotion {
             self.nav_pill_vel = 0.0
             let _ = self.output_wave.step(dt_ms, true)
             let _ = self.hfp_switch.step(dt_ms, true)
-            let _ = self.remote_switch.step(dt_ms, true)
             let _ = self.delay_counter_a.step(dt_ms, true)
             let _ = self.delay_counter_b.step(dt_ms, true)
             self.calib_phase = if self.calib_active { 0.0 } else { 0.0 }
@@ -203,7 +198,6 @@ impl SoneMotion {
         }
 
         if self.hfp_switch.step(dt_ms, false) { animating = true }
-        if self.remote_switch.step(dt_ms, false) { animating = true }
         if self.delay_counter_a.step(dt_ms, false) { animating = true }
         if self.delay_counter_b.step(dt_ms, false) { animating = true }
 
@@ -236,7 +230,6 @@ impl SoneMotion {
     pub fn is_at_rest(self) -> bool {
         if self.calib_active { return false }
         if !self.hfp_switch.is_at_rest() { return false }
-        if !self.remote_switch.is_at_rest() { return false }
         if !self.delay_counter_a.is_at_rest() { return false }
         if !self.delay_counter_b.is_at_rest() { return false }
         if self.nav_pill_init && (abs_f32(self.nav_pill_y - self.nav_pill_target_y) > 0.2 || abs_f32(self.nav_pill_vel) > 0.5) {

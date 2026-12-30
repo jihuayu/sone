@@ -1,17 +1,17 @@
 # Sone — Principal Architecture & Engineering Specification
 
 > **Repository**: `D:\oss\sone` (`https://github.com/jihuayu/sone`)  
-> **Product Brand**: **Sone** (Binary: `sone.exe`, Virtual Devices: `Sone Virtual Speaker` & `Sone Virtual Mic`, CLI: `sone`, `sone serve --port 8095`)  
-> **Internal Stack**: Kova `0.5.0` + `kova-ui` (De-AI-ify Craft `C101–C108`) + Native C11 Windows Audio PAL (MSVC `/MT`, **0 external DLLs**)
+> **Product Brand**: **Sone** (Binary: `sone.exe`, Virtual Devices: `Sone Virtual Speaker` & `Sone Virtual Mic`, CLI: `sone`, `--lang zh|en|auto`)  
+> **Internal Stack**: Kova `0.5.0` + `kova-ui` (De-AI-ify Craft `C101–C108`, Apple Control Center × Linear calm graphite palette) + Native C11 Windows Audio PAL (MSVC `/MT`, **0 external DLLs**, **0 listening ports**)
 
 ---
 
 ## 1. Non-Negotiable Product, Toolchain & Compiler Rules
 
 ### 1.1 Product Branding Discipline (Enforced by `scripts/check_sone_layers.py`)
-- **NEVER** put "Kova" in user-facing window titles, tooltips, UI copy, CLI help/banners, virtual device names, phone remote HTML titles, or `README.md`.
+- **NEVER** put "Kova" in user-facing window titles, tooltips, UI copy, CLI help/banners, virtual device names, or `README.md`.
 - User-facing names are strictly **Sone**, **Sone Virtual Speaker**, **Sone Virtual Mic**, and `sone.exe`.
-- Internal package imports (`x.ui.*`, `x.app.service.*`, `x.pal.sys.*`) and the HTTP protocol version header (`X-Kova-Service-Major: 1` required by `x.app.service.http_adapter`) remain internal implementation details.
+- Internal package imports (`x.ui.*`, `x.i18n.*`, `x.app.service.*`, `x.pal.sys.*`) remain internal implementation details.
 
 ### 1.2 Kova 0.5.0 Compiler & Build Invariants
 - **SDK**: `D:\oss\kova-sdk-nightly-202612242142\kova-v0.0.0-nightly.202612242142-windows-x86_64\bin\kova.exe` + VS 2022 `vcvars64.bat` (auto-discovered by `src/pal/build_native_pal.py`).
@@ -21,7 +21,7 @@
 - **NO generic enum returns across CBPIR** (`Result[T, Err]` and `Option[T]` are fine; avoid custom generic enums as cross-package return types).
 - **Static linking & 0 external DLLs**:
   - Compile all C11 PAL units with MSVC `/MT /O2 /Gy /Gw /Zc:inline /std:c11 /experimental:c11atomics /utf-8`.
-  - Link `sone_audio_pal.lib` + `sone_render_pal.lib` + `D:\oss\kova-ui\build\window\sdk\lib\kova_window_shell.lib` + Windows OS system `.lib`s (`ole32.lib`, `avrt.lib`, `mmdevapi.lib`, `propsys.lib`, `uuid.lib`, `user32.lib`, `ws2_32.lib`, `winmm.lib`, D2D/DWrite/D3D11/DXGI/DComp/DWM/Shell) + `--link-lib=/OPT:REF --link-lib=/OPT:ICF`.
+  - Link `sone_audio_pal.lib` + `sone_render_pal.lib` + `D:\oss\kova-ui\build\window\sdk\lib\kova_window_shell.lib` + Windows OS system `.lib`s (`ole32.lib`, `avrt.lib`, `mmdevapi.lib`, `propsys.lib`, `uuid.lib`, `user32.lib`, `winmm.lib`, D2D/DWrite/D3D11/DXGI/DComp/DWM/Shell) + `--link-lib=/OPT:REF --link-lib=/OPT:ICF`.
   - Verified by `dumpbin /dependents kova-out/bin/sone.exe` -> **0 non-OS DLLs**.
 - **LF-only line endings** across all `.kova`, `.c`, `.h`, `.py`, `.md`, `.ps1`, `.json` files (`.inf` uses CRLF for Windows driver tooling).
 
@@ -33,16 +33,14 @@ Enforced mechanically by `python scripts/check_sone_layers.py`. Higher layers ma
 
 ```mermaid
 flowchart TB
-    L4["L4 · Native UI & Entrypoint<br/>x/sone/ui/* · cmd/sone/main.kova<br/>De-AI-ify Studio UI, Tray Popover, Onboarding"]
-    L3["L3 · Isomorphic Service & CLI<br/>x/sone/service/* · x/sone/cli/*<br/>0-JSON Typed Direct + HTTP/SSE Phone Gateway (:8095)"]
-    L2["L2 · Authoritative Audio Engine & Domain<br/>x/sone/model/* · x/sone/routing/* · x/sone/sync/* · x/sone/profiles/*<br/>SoneEngine, ClientSession, Per-App Router, HFP Guard, Profiles"]
-    L1["L1 · 3-Tier Virtual Bus Abstraction<br/>x/sone/bus/*<br/>VirtualBusBackend (Tier 0 Loopback / Tier 1 Signed Cable / Tier 2 Sone VAD)"]
+    L4["L4 · Native UI & Entrypoint<br/>x/sone/ui/* · cmd/sone/main.kova<br/>Calm Graphite Studio UI (zh-CN / en-US), Tray Flyout, Onboarding"]
+    L2["L2 · Local Audio Engine & Domain<br/>x/sone/model/* · x/sone/routing/* · x/sone/sync/* · x/sone/profiles/*<br/>SoneEngine, Per-App Router, HFP Guard, Profiles & Locale Store"]
+    L1["L1 · Virtual Bus & i18n Catalog<br/>x/sone/bus/* · x/sone/i18n/*<br/>VirtualBusBackend (Tier 0/1/2) + zh-CN/en-US Message Catalog"]
     L0["L0 · Frozen Types & Native Audio FFI<br/>x/sone/model/types.kova · x/sone/pal/audio_ffi.kova<br/>src/pal/sone_audio_pal.h + C11 WASAPI/MMCSS/ASRC/DSP PAL"]
     DRV["Tier 2 Kernel Driver Scaffold<br/>driver/sone-vad/*<br/>SysVAD WaveRT + sone_vad_shm.h"]
 
-    L4 --> L3
     L4 --> L2
-    L3 --> L2
+    L4 --> L1
     L2 --> L1
     L1 --> L0
     L0 -. "SHM (Tier 2)" .-> DRV
@@ -61,22 +59,20 @@ flowchart TB
 | **L0** | `x/sone/model/types.kova` | **FROZEN** flat domain structs & constants (`AudioEndpoint`, `AppAudioSession`, `BtHfpStatus`, `VirtualBusStatus`, `SyncOutputTarget`, `MicBusConfig`, `MicBusTelemetry`, `AudioProfile`, `AudioEventRecord`) |
 | **L0** | `x/sone/pal/audio_ffi.kova` | **FROZEN** safe Kova FFI bindings over `sone_audio_pal.h` |
 | **L1** | `x/sone/bus/backend.kova` | `VirtualBusBackend` state machine: Tier 0/1/2 detection, graceful fallback, virtual endpoint binding, Tier 1 driver guidance |
+| **L1** | `x/sone/i18n/messages.kova` | `zh-CN` + `en-US` message catalog (`x.i18n`), Windows locale auto-detect via `sone_pal_os_locale`, 100% key parity |
 | **L2** | `x/sone/routing/router.kova` | Hardware default/comms switching, decoupled Mic/Speaker lock, Bluetooth HFP Auto-Protection policy, Per-App Audio Routing manager |
 | **L2** | `x/sone/sync/controller.kova` | Dual-BT Sync session manager, per-slot 0–400ms delay & gain control, ASRC telemetry aggregation, Interactive Pulse/Tick Calibration controller, Virtual Mic DSP & hot-swap manager |
-| **L2** | `x/sone/profiles/store.kova` | Built-in + user Profiles (`Desk Studio`, `Dual BT Movie Night`, `Meeting Focus`, `Stream & Mic Bus`), atomic JSON persistence to `%LOCALAPPDATA%\Sone\profiles.json`, global hotkey mapping |
-| **L2** | `x/sone/model/engine.kova` | Authoritative `SoneEngine` + per-client `SoneClientSession` split (following `BS_REMOTE_CONTROL_ARCHITECTURE.md`), `TopicJournal` delta publisher, RBAC `SessionManager`, `Demo/Mock` mode for deterministic headless tests & screenshots |
-| **L3** | `x/sone/service/contract.kova` | 0-JSON Typed Direct methods (`sone_direct_*`) + JSON wire codecs for B/S remote |
-| **L3** | `x/sone/service/bs_server.kova` | `sone serve --port 8095` HTTP/SSE remote gateway with 6-digit pairing code, RBAC roles (`Admin`/`Listener`), SSE `/api/v1/stream`, and responsive mobile-first Phone Remote HTML/JS web app (independent Listener A / Listener B volume & ms offset sliders!) |
-| **L3** | `x/sone/service/bs_client.kova` | Loopback HTTP/SSE test client recording `InvocationTrace` wire bytes vs. Direct 0-byte JSON proof |
-| **L4** | `x/sone/ui/theme.kova` | Sone studio dark/light semantic tokens on top of `ShadcnTheme` + `LumTier`, restrained acoustic accent palette |
-| **L4** | `x/sone/ui/motion.kova` | Zero-idle-CPU spring states (`RollingCounter` for active endpoints/ms readout, `SidebarSwitchState`, `InlineWaveState`, peak meter decay springs, toast transitions, `reduce_motion` 1-frame snap) |
-| **L4** | `x/sone/ui/layout.kova` | 4px/8px optical grid metrics, `248px` sidebar rail + optical vertical spine, responsive studio cards, `SafeTriangle`, `ToolbarTooltipGroup` |
-| **L4** | `x/sone/ui/views_studio.kova` | View 1: **Main Studio** (Hardware Speakers/Mics, 1-click Default/Comms, BT HFP Shield status, Profile quick bar, live dBFS meters) |
-| **L4** | `x/sone/ui/views_sync.kova` | View 2: **Dual-BT Sync Console + Pulse Calibration** (Tier 0/1/2 selector, Target A & B 0–400ms sliders, live ASRC ppm drift + buffer fill gauges, interactive Pulse/Tick Calibration control, Phone Remote QR/Pairing card) |
-| **L4** | `x/sone/ui/views_routing.kova` | View 3: **Virtual Mic Bus & Per-App Routing** (Physical Mic A/B hot-swap deck, DSP rack: Soft-Mute / Gain / Noise Gate / Sidetone, Per-App Audio Routing mixer) |
-| **L4** | `x/sone/ui/overlays.kova` | **Tray Quick-Switch Popover** (`paint_floating_glass_panel` + `paint_craft_command_palette`, flush search, concentric radii, zero dividers) + **First-Run Onboarding** (3-step zero-driver & BT HFP wizard) + Global Mute HUD pill |
-| **L4** | `x/sone/ui/app.kova` | Native desktop window loop (`x.ui.window_shell`), `WAIT_INFINITE` idle sleep, metering auto-pause when hidden, CLI screenshot capture flags (`--view`, `--popover`, `--onboarding`, `--screenshot`, `--width`, `--height`, `--demo`, `--auto-exit-ms`) |
-| **L4** | `cmd/sone/main.kova` | CLI entrypoint (`sone`, `sone serve --port 8095`, `--version`, `--smoke`, `--view`, `--popover`, `--onboarding`, `--screenshot`, `--demo`) |
+| **L2** | `x/sone/profiles/store.kova` | Built-in + user Profiles (`Dual BT Cinema`, `Focus Call`, `Studio Desk`, `Stream & Mic Bus`), atomic JSON persistence to `%LOCALAPPDATA%\Sone\config.json`, `locale` preference, global hotkey mapping |
+| **L2** | `x/sone/model/engine.kova` | Pure local authoritative `SoneEngine` (zero listening ports, zero network sockets), `TopicJournal` delta publisher, `Demo/Mock` mode for deterministic headless tests & screenshots |
+| **L4** | `x/sone/ui/theme.kova` | Calm warm-graphite dark/light studio tokens (`#0D0D0F` / `#111113` / `#19191D`, silver-white `#F4F4F5` capsule sliders, single `#5E8BFF` accent, coral `#EF4444` mute) |
+| **L4** | `x/sone/ui/motion.kova` | Zero-idle-CPU spring states (`RollingCounter` for active ms readout, `SidebarSwitchState`, `InlineWaveState`, peak meter decay springs, toast transitions, `reduce_motion` 1-frame snap) |
+| **L4** | `x/sone/ui/layout.kova` | 4px/8px optical grid metrics, `228px` ultra-quiet sidebar rail, minimal 2-icon top bar + `中文 | EN` pill, `340×460` tray flyout |
+| **L4** | `x/sone/ui/views_studio.kova` | View 1: **Sound (`声音`)** — 2 serene cards (`Output` & `Microphone`), Apple-style capsule volume sliders, flat `48px` device rows, collapsed `Virtual mic options ›` |
+| **L4** | `x/sone/ui/views_sync.kova` | View 2: **Dual Audio (`双耳机`)** — clean toggle switch, side-by-side Headphone A & B cards (`Volume`, `Delay`, `-5`/`+5`), calm horizontal `Align & presets` strip |
+| **L4** | `x/sone/ui/views_routing.kova` | View 3: **Apps (`应用`)** — EarTrumpet-style borderless app mixer rows + slim single-line virtual bus status strip |
+| **L4** | `x/sone/ui/overlays.kova` | **Tray Quick-Switch Glass Flyout** (`340×460` macOS Control Center style) + **Command Palette** (`Ctrl+K` including `Switch language / 切换语言`) + **2-Step Adaptive Onboarding** |
+| **L4** | `x/sone/ui/app.kova` | Native desktop window loop (`x.ui.window_shell`), `WAIT_INFINITE` idle sleep, metering auto-pause when hidden, DirectWrite locale sync (`pal_set_text_locale`), CLI screenshot flags |
+| **L4** | `cmd/sone/main.kova` | Pure-local CLI entrypoint (`sone`, `list`, `switch`, `dual`, `driver status`, `--lang zh|en|auto`, `--version`, `--smoke`, `--view`, `--popover`, `--onboarding`, `--screenshot`, `--demo`) |
 
 ---
 
@@ -87,8 +83,8 @@ Zero overlapping file edits across the three builders:
 | Builder | Exclusive File Ownership | Depends On (Frozen by Architect) |
 |---|---|---|
 | **`sone-engine-builder`** | `src/pal/sone_audio_pal.c`<br/>`src/pal/sone_sync_engine.c`<br/>`src/pal/sone_mic_dsp.c`<br/>`src/pal/sone_win32_shell.c`<br/>`driver/sone-vad/sone_vad_shm.h`<br/>`driver/sone-vad/sone_vad.c`<br/>`driver/sone-vad/sone_vad.inf`<br/>`driver/sone-vad/README.md`<br/>`tests/test_sone_engine_c.c` | `src/pal/sone_audio_pal.h`<br/>`src/pal/build_native_pal.py` |
-| **`sone-core-builder`** | `x/sone/bus/backend.kova`<br/>`x/sone/routing/router.kova`<br/>`x/sone/sync/controller.kova`<br/>`x/sone/profiles/store.kova`<br/>`x/sone/model/engine.kova`<br/>`x/sone/service/contract.kova`<br/>`x/sone/service/bs_server.kova`<br/>`x/sone/service/bs_client.kova`<br/>`tests/test_sone_core.kova`<br/>`tests/test_sone_bs_remote.kova` | `x/sone/model/types.kova`<br/>`x/sone/pal/audio_ffi.kova`<br/>`x/app/service/*` |
-| **`sone-ui-builder`** | `x/sone/ui/theme.kova`<br/>`x/sone/ui/motion.kova`<br/>`x/sone/ui/layout.kova`<br/>`x/sone/ui/views_studio.kova`<br/>`x/sone/ui/views_sync.kova`<br/>`x/sone/ui/views_routing.kova`<br/>`x/sone/ui/overlays.kova`<br/>`x/sone/ui/app.kova`<br/>`cmd/sone/main.kova`<br/>`tests/test_sone_ui_craft.kova` | `x/sone/model/types.kova`<br/>`x/sone/model/engine.kova` (interface contract in §6 below)<br/>`x/sone/service/*`<br/>`x/ui/shadcn/{craft,sidebar_widgets}.kova` |
+| **`sone-core-builder`** | `x/sone/bus/backend.kova`<br/>`x/sone/i18n/messages.kova`<br/>`x/sone/routing/router.kova`<br/>`x/sone/sync/controller.kova`<br/>`x/sone/profiles/store.kova`<br/>`x/sone/model/engine.kova`<br/>`tests/test_sone_core.kova`<br/>`tests/test_sone_i18n.kova` | `x/sone/model/types.kova`<br/>`x/sone/pal/audio_ffi.kova`<br/>`x/i18n/*` |
+| **`sone-ui-builder`** | `x/sone/ui/theme.kova`<br/>`x/sone/ui/motion.kova`<br/>`x/sone/ui/layout.kova`<br/>`x/sone/ui/views_studio.kova`<br/>`x/sone/ui/views_sync.kova`<br/>`x/sone/ui/views_routing.kova`<br/>`x/sone/ui/overlays.kova`<br/>`x/sone/ui/app.kova`<br/>`cmd/sone/main.kova`<br/>`tests/test_sone_ui_craft.kova` | `x/sone/model/types.kova`<br/>`x/sone/model/engine.kova`<br/>`x/sone/i18n/messages.kova`<br/>`x/ui/shadcn/{craft,sidebar_widgets}.kova` |
 
 > **Rule**: None of the builders modify `src/pal/sone_audio_pal.h`, `x/sone/model/types.kova`, `x/sone/pal/audio_ffi.kova`, `mod.kova`, or `scripts/check_sone_layers.py` without coordinator approval.
 
@@ -118,7 +114,7 @@ Zero overlapping file edits across the three builders:
   - Each target slot (`0..3`) owns:
     - A pre-allocated power-of-2 lock-free `SoneSpscRing` (e.g., `65536` frames @ 48 kHz = ~1.36 seconds, comfortably holding `400 ms` delay + jitter headroom).
     - A dedicated render thread elevated via `AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx)`.
-    - An atomic parameter block (`_Atomic int32_t gain_milli`, `delay_tenth_ms`, `muted`, `enabled`, `asrc_enabled`) updated lock-free from UI/phone remote threads.
+    - An atomic parameter block (`_Atomic int32_t gain_milli`, `delay_tenth_ms`, `muted`, `enabled`, `asrc_enabled`) updated lock-free from UI threads.
   - **0–400ms Static Delay Line**: Implemented cleanly as the target watermark of the slot's SPSC ring buffer: `target_fill_frames = base_jitter_frames + (delay_ms / 1000.0) * sample_rate`. Smoothly adjusting `delay_ms` shifts the PID target watermark without clicks or buffer reallocation!
   - **Hardware Clock-Drift Compensation (`SoneAsrcPid`)**:
     - Every render callback measures the actual SPSC buffer fill (plus `IAudioClock::GetPosition` drift estimate) against `target_fill_frames`.
@@ -143,35 +139,22 @@ Zero overlapping file edits across the three builders:
 
 ---
 
-## 5. Isomorphic B/S Phone Remote Control (`sone serve --port 8095`)
+## 5. Pure-Local Architecture & Bilingual i18n (`zh-CN` / `en-US`)
 
-Following `D:\oss\kova-ui\docs\BS_REMOTE_CONTROL_ARCHITECTURE.md`:
+Sone runs **100% locally** with zero listening network sockets, zero firewall prompts, and zero `WS2_32.dll` dependency.
 
-1. **Authoritative Engine vs. Client Session Split (`x/sone/model/engine.kova`)**:
-   - **`SoneEngine`** (Authoritative, shared by Native Desktop + Phone Gateway): owns hardware endpoint snapshot, virtual bus tier, dual-BT sync targets (`0..3`), calibration pulse state, virtual mic DSP config, per-app sessions, profiles, BT HFP guard status, `TopicJournal`, `SessionManager`, `epoch`, and `revision`.
-   - **`SoneClientSession`** (Per-client isolated): owns `session_id`, `device_id`, `principal`, `role` (`Admin` or `Listener`), `bound_target_slot` (e.g., Listener A owns Slot 0, Listener B owns Slot 1), and local UI preferences.
-2. **0-JSON Native Direct Proof**:
-   - Desktop UI invokes `sone_direct_*` functions in `x/sone/service/contract.kova`, recording `InvocationTrace` with `direct_calls > 0`, `http_calls == 0`, `wire_codec_calls == 0`, `json_encode_bytes == 0`, `json_decode_bytes == 0`.
-3. **Phone Remote HTTP + SSE Gateway (`x/sone/service/bs_server.kova`)**:
-   - Endpoints:
-     - `GET /` — Compact, mobile-first dark-glass **Sone Remote** web UI (< 12 KiB, zero external CDN/JS deps) with 6-digit pairing input, Listener A / Listener B tabs, tactile volume slider, **0–400ms Sync Offset** fine-tune buttons (`-10ms`, `-1ms`, `+1ms`, `+10ms`) + slider, Calibration Pulse trigger, and Global Mic Mute toggle.
-     - `POST /api/v1/auth/pair/begin` & `POST /api/v1/auth/pair/confirm` — 6-digit pairing code flow issuing short-lived bearer token (`x.app.service.session.SessionManager`).
-     - `POST /api/v1/auth/revoke` — Instant session revocation.
-     - `POST /api/v1/service/snapshot` — Full Sone studio state snapshot (endpoints, sync targets, mic bus, HFP status, profiles).
-     - `POST /api/v1/service/set_default` — Switch Default/Comms speaker or mic (`Admin`).
-     - `POST /api/v1/service/set_volume` — Set endpoint volume/mute (`Admin`).
-     - `POST /api/v1/service/sync_target` — Update Listener A/B headphone volume, mute, or `delay_ms` (`Admin` or `Listener` scoped to their slot!).
-     - `POST /api/v1/service/calib_pulse` — Start/stop pulse sync calibration.
-     - `POST /api/v1/service/mic_dsp` — Soft-mute, gain, noise gate, or hot-swap active physical mic (`Admin`).
-     - `POST /api/v1/service/app_route` — Pin app PID to endpoint (`Admin`).
-     - `POST /api/v1/service/apply_profile` — Activate saved profile (`Admin`).
-     - `GET /api/v1/stream?epoch=...&last_seq=...` — Live SSE incremental state patch stream backed by `TopicJournal`.
+1. **Authoritative Local Engine (`x/sone/model/engine.kova`)**:
+   - Owns hardware endpoint snapshot, virtual bus tier, dual-BT sync targets (`0..3`), calibration pulse state, virtual mic DSP config, per-app sessions, profiles, BT HFP guard status, persisted `locale_pref`, `TopicJournal`, `epoch`, and `revision`.
+2. **Bilingual Catalog (`x/sone/i18n/messages.kova`)**:
+   - Single-source `en_msg` / `zh_msg` tables powering both zero-alloc `tr(lang, key)` and `x.i18n.catalog.MessageCatalog` validated by `x.i18n.validator.validate_catalog`.
+   - Startup detection: CLI `--lang zh|en|auto` -> persisted `%LOCALAPPDATA%\Sone\config.json` `locale` -> Win32 `GetUserDefaultLocaleName` (`sone_pal_os_locale`) -> POSIX env -> `en-US`.
+   - Runtime toggle (`中文 | EN` pill in top bar or `Ctrl+K` `切换语言 / Switch language`) updates `app.lang`, syncs DirectWrite locale (`pal_set_text_locale`), persists config, and redraws in 1 frame with zero flicker.
 
 ---
 
 ## 6. Frozen L2 `SoneEngine` Public Contract (Bridge Between `sone-core-builder` and `sone-ui-builder`)
 
-So `sone-core-builder` and `sone-ui-builder` can develop **100% in parallel**, both builders build against these exact L2 entrypoints in `x/sone/model/engine.kova` and `x/sone/service/contract.kova`:
+So `sone-core-builder` and `sone-ui-builder` can develop **100% in parallel**, both builders build against these exact L2 entrypoints in `x/sone/model/engine.kova`:
 
 ```kova
 // In x/sone/model/engine.kova:
@@ -192,15 +175,13 @@ pub struct SoneEngine {
     pub active_profile_id: String,
     pub lock_decoupled_mic: bool,
     pub global_mic_muted: bool,
-    pub remote_running: bool,
-    pub remote_port: u16,
-    pub pairing_code: String,
+    pub locale_pref: String,
+    pub lang: String,
     pub last_device_gen: u64,
     pub epoch: u64,
     pub revision: u64,
     pub status_banner: String,
     pub journal: TopicJournal,
-    pub auth_sessions: SessionManager,
 }
 
 // Required methods on SoneEngine:
@@ -250,11 +231,8 @@ Follows `C:\Users\Lox\.agents\skills\kova-ui-craft\SKILL.md` and `D:\oss\kova-ui
     1. `Studio` (Hardware Speakers, Mics, Profiles, BT HFP Shield)
     2. `Dual-BT sync` (Simultaneous Output, 0–400ms Sliders, ASRC Telemetry, Pulse Calibration)
     3. `Mic bus & apps` (Virtual Mic Hot-Swap, DSP Rack, Per-App Routing)
-  - **Strictly `<= 3` Sidebar Micro-Widgets (`C108`)**:
-    1. **Inline Audio Activity Waveform** (`InlineWaveState`) on the active output/mic summary row (animates ONLY while audio/metering is active; settles to `at_rest` when silent -> 0% idle CPU).
-    2. **38-Tick Mechanical Sync Health / Master Level Gauge** (`paint_discrete_tick_bar`) showing live sync buffer fill / master output level with protruding precision needle.
-    3. **Inline High-Frequency Switches** (`SidebarSwitchState`): `BT HFP Guard` + `Phone Remote (:8095)` directly in the sidebar footer with a compact status dot (zero extra page jumps!).
-  - **ToolbarTooltipGroup** (`400ms -> 0ms -> 300ms` warmup/grace, `0ms` click dismiss, `8px` edge clamp, `0px` flush hit strip) on top-bar action buttons (Theme, Calibration, Tray Popover, Onboarding, Remote).
+  - **Strictly `<= 3` Sidebar Micro-Widgets (`C108`)**: ultra-quiet single footer bus status dot + compact `BT 保真防护` toggle switch (`SIDEBAR_WIDGET_COUNT == 1`).
+  - **Minimal Top Bar**: `Sone / <view>` breadcrumb on left; `中文 | EN` toggle pill + Theme toggle + `Search` (`Ctrl+K`) on right.
 
 ### 7.2 Five Core Views & 4 Verification Screenshots (`1440x900`)
 1. **Shot 1 — Main Studio View (`--demo --view studio --screenshot kova-out/shot_studio_1440x900.png`)**:
@@ -268,8 +246,7 @@ Follows `C:\Users\Lox\.agents\skills\kova-ui-craft\SKILL.md` and `D:\oss\kova-ui
      - Independent Volume slider (`0–150%`) + Mute toggle.
      - Precision **0–400ms Latency Offset** slider + `-10ms / -1ms / +1ms / +10ms` micro-nudge buttons + `RollingCounter` ms readout.
      - Live **Clock-Drift & ASRC Telemetry Strip**: `Drift -8.4 ppm`, `ASRC 1.00008x`, 38-tick buffer fill gauge (`50%` centered), `0 underruns`, `p99 380 us`.
-   - **Interactive Pulse/Tick Sync Calibration Card**: BPM selector (`60 / 90 / 120 BPM`), Start/Stop calibration click, live visual phase-alignment beat indicator.
-   - **Phone Remote Control Card**: LAN URL `http://192.168.1.42:8095`, 6-digit pairing code (`482 917`), connected listener pills.
+   - **Calibration & Presets Strip**: calm twin-wave alignment indicator, `Play sync clicks` (`播放校准滴答声`), and 3 offset presets (`0 ms` / `+38 ms` / `+65 ms`).
 3. **Shot 3 — Virtual Mic Bus & Per-App Routing (`--demo --view routing --screenshot kova-out/shot_routing_1440x900.png`)**:
    - Upper stage: **Sone Virtual Mic — Seamless Hot-Swap & DSP Chain**:
      - Physical Source Selector (`Shure MV7 USB` -> `Elgato Wave:3` 1-click hot-swap with `0 dropped handles` badge).
@@ -299,11 +276,11 @@ All 5 gates MUST pass before completion:
    .\scripts\build.ps1 -TestC
    ```
    Must verify: SPSC lock-free ring buffer wrap/full/empty/data integrity, PID + ±0.5% fractional ASRC convergence under simulated ±250 ppm clock drift without underruns, Virtual Mic DSP soft-mute click-free ramp + noise gate open/close + gain dB accuracy, COM endpoint enumeration smoke test, and `sone_vad_shm.h` layout assertions.
-3. **Kova Core, Routing & B/S Remote Tests**:
+3. **Kova Core, i18n & UI Craft Tests**:
    ```powershell
    .\scripts\build.ps1 -TestKova
    ```
-   Must verify: 3-tier bus detection & fallback, decoupled Mic/Speaker lock, BT HFP Guard intervention, Profile save/load/apply, **0-JSON Native Direct proof** (`direct_calls > 0`, `http_calls == 0`, `json_encode_bytes == 0`, `json_decode_bytes == 0`), and live loopback `sone serve` 6-digit pairing + RBAC Listener A/B independent sync offset/volume control + SSE delta stream!
+   Must verify: 3-tier bus detection & fallback, decoupled Mic/Speaker lock, BT HFP Guard intervention, Profile save/load/apply, 100% `zh-CN`/`en-US` catalog parity & zero brand leaks (`validate_catalog`), `--lang` CLI flag, config locale persistence, `C101–C108` UI craft invariants, and `WAIT_INFINITE` zero-idle-CPU motion.
 4. **Release Build & 0 External DLLs Proof**:
    ```powershell
    .\scripts\build.ps1 -AppOnly -VerifyZeroDll

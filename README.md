@@ -27,21 +27,15 @@
    - **Pro-Grade Sync Engine**: Lock-free SPSC ring buffers on MMCSS `Pro Audio` threads, **0–400ms** per-headphone static latency sliders, an interactive **Pulse/Tick Sync Calibration** tool, and hardware clock-drift compensation (**PID + ±0.5% fractional ASRC**) so dual Bluetooth headphones stay phase-aligned for hours without pops or drift.
    - **Virtual Mic DSP Chain**: Click-free soft-mute ramp, input gain (`-24 dB` to `+24 dB`), configurable noise gate (threshold/attack/release), secondary mic mixing, and optional low-latency sidetone monitor.
 
-3. **Phone Remote Control (`sone serve`)**
-   - Launch `sone serve --port 8095` (or toggle Remote Control in the desktop app) and pair with a 6-digit code from any phone on your LAN.
-   - Two people watching a movie on dual Bluetooth headphones can each adjust their own headphone volume and millisecond sync offset directly from their phones.
-
 ### Quick Start
 
 ```powershell
 # Build sone.exe (MSVC /MT, 0 external DLLs) and run full test + layer + DLL verification
 .\scripts\build.ps1 -All
 
-# Run the desktop application
+# Run the desktop application (auto-detects system language, or pass --lang zh / --lang en)
 .\sone.exe
-
-# Start LAN phone remote control gateway
-.\sone.exe serve --port 8095
+.\sone.exe --lang zh
 ```
 
 ### Architecture Overview
@@ -71,9 +65,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete 5-layer archit
    - **专业级双蓝牙同步引擎**：MMCSS `Pro Audio` 实时线程 + 无锁 SPSC 环形缓冲 + 单通道 **0–400ms** 静态延迟滑块 + 交互式**节拍脉冲校准工具** + 硬件时钟漂移补偿（**PID + ±0.5% 分数倍 ASRC 重采样**），长时间观影不漂移、无爆音。
    - **虚拟麦克风 DSP 链路**：无爆音软静音斜坡、输入增益（`-24 dB` ~ `+24 dB`）、可调门限/起音/释放噪声门、双麦混音以及低延迟耳返监听。
 
-3. **手机局域网遥控（`sone serve`）**
-   - 运行 `sone serve --port 8095` 或在桌面端开启远程控制，手机扫码/输入 6 位配对码即可接入。
-   - 两人佩戴两副蓝牙耳机共同观影时，可各自用手机独立调节自己耳机的音量与毫秒级同步延迟。
+### 简体中文 / English 双语支持
+
+自动识别 Windows 系统语言（中文系统默认简体中文，其余默认英文），也可在右上角点击 `中文 / EN` 一键无闪烁实时切换，或通过命令行参数 `--lang zh` / `--lang en` / `--lang auto` 覆盖。
 
 ### License
 

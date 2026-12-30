@@ -1,0 +1,1112 @@
+//! Sone L1 Internationalization Catalog (`zh-CN` + `en-US`) powered by `x.i18n`.
+//!
+//! Single source of truth:
+//!   - `en_msg(key)` and `zh_msg(key)` back both zero-alloc runtime `tr(lang, key)`
+//!     and `build_catalog()` (validated by `x.i18n.validator.validate_catalog`).
+//!   - Strictly preserves `Sone` product branding and hardware names
+//!     (`Sony WH-1000XM5`, `AirPods Pro 2`, `Shure MV7`, `Elgato Wave:3`).
+//!   - Auto-detects Windows locale via `pal_os_locale()`, falling back to
+//!     `x.i18n.os_locale.detect_os_locale_env("en-US")`.
+package x.sone.i18n.messages
+
+import std.collections.{Vec}
+import std.fmt.{fmt_i64, fmt_u64}
+import std.text.{byte_len, to_lower, trim_ascii}
+import x.i18n.catalog.{MessageCatalog, MessageParam, interpolate_template_locale}
+import x.i18n.locale.{locale_language, normalize_locale_tag}
+import x.i18n.os_locale.{detect_os_locale_env}
+import x.sone.pal.audio_ffi.{pal_os_locale}
+
+pub const LANG_AUTO: String = "auto"
+pub const LANG_EN_US: String = "en-US"
+pub const LANG_ZH_CN: String = "zh-CN"
+
+/// Parses user / CLI language preference (`auto`, `zh`, `zh-CN`, `en`, `en-US`).
+pub fn parse_lang_pref(raw: String) -> String {
+    let trimmed = to_lower(trim_ascii(raw))
+    if byte_len(trimmed) == 0 || trimmed == "auto" || trimmed == "system" {
+        return LANG_AUTO
+    }
+    let norm = normalize_locale_tag(trimmed)
+    let lang = locale_language(norm)
+    if lang == "zh" {
+        return LANG_ZH_CN
+    }
+    if lang == "en" {
+        return LANG_EN_US
+    }
+    return LANG_AUTO
+}
+
+/// Pure resolver mapping `(pref, os_locale_raw)` to concrete `"zh-CN"` or `"en-US"`.
+pub fn resolve_lang_pref(pref: String, os_locale_raw: String) -> String {
+    let p = parse_lang_pref(pref)
+    if p == LANG_ZH_CN {
+        return LANG_ZH_CN
+    }
+    if p == LANG_EN_US {
+        return LANG_EN_US
+    }
+    let os_trimmed = trim_ascii(os_locale_raw)
+    if byte_len(os_trimmed) == 0 {
+        return LANG_EN_US
+    }
+    let os_lang = locale_language(normalize_locale_tag(os_trimmed))
+    return if os_lang == "zh" { LANG_ZH_CN } else { LANG_EN_US }
+}
+
+/// Detects the active OS locale (Win32 `GetUserDefaultLocaleName` -> POSIX env -> `en-US`).
+@io
+pub fn detect_system_lang() -> String {
+    let os_loc = pal_os_locale()
+    if byte_len(trim_ascii(os_loc)) > 0 {
+        return resolve_lang_pref(LANG_AUTO, os_loc)
+    }
+    let env_loc = detect_os_locale_env(LANG_EN_US)
+    return resolve_lang_pref(LANG_AUTO, env_loc)
+}
+
+/// Resolves a persisted/CLI preference against live OS locale detection.
+@io
+pub fn resolve_active_lang(pref: String) -> String {
+    let p = parse_lang_pref(pref)
+    if p == LANG_ZH_CN || p == LANG_EN_US {
+        return p
+    }
+    return detect_system_lang()
+}
+
+pub fn is_zh(lang: String) -> bool {
+    return locale_language(normalize_locale_tag(lang)) == "zh"
+}
+
+pub fn toggle_lang(lang: String) -> String {
+    return if is_zh(lang) { LANG_EN_US } else { LANG_ZH_CN }
+}
+
+/// Complete list of message keys shared by `en-US` and `zh-CN` (100% parity).
+pub fn all_keys() -> Vec[String] {
+    let mut k: Vec[String] = Vec.new()
+    // App & navigation
+    k.push("app.title")
+    k.push("app.version")
+    k.push("nav.studio")
+    k.push("nav.sync")
+    k.push("nav.routing")
+    k.push("sidebar.live_fanout")
+    k.push("sidebar.output_signal")
+    k.push("sidebar.buffer_health")
+    k.push("sidebar.bt_guard")
+    k.push("topbar.jump_to")
+    k.push("topbar.lang_zh")
+    k.push("topbar.lang_en")
+    // Tooltips
+    k.push("tip.theme_title")
+    k.push("tip.theme_dark")
+    k.push("tip.theme_light")
+    k.push("tip.calib_title")
+    k.push("tip.calib_meta")
+    k.push("tip.popover_title")
+    k.push("tip.popover_meta")
+    k.push("tip.guide_title")
+    k.push("tip.guide_meta")
+    // Studio
+    k.push("studio.profiles")
+    k.push("studio.hfp_protected")
+    k.push("studio.hfp_paused")
+    k.push("studio.vmic_hint")
+    k.push("studio.swap_favorite")
+    k.push("studio.mute_mic")
+    k.push("studio.muted_unmute")
+    k.push("studio.outputs")
+    k.push("studio.outputs_sub")
+    k.push("studio.inputs")
+    k.push("studio.inputs_sub_locked")
+    k.push("studio.inputs_sub_free")
+    k.push("studio.default_mic_fallback")
+    k.push("studio.default_out_fallback")
+    k.push("studio.tag_default")
+    k.push("studio.tag_comms")
+    k.push("studio.muted")
+    k.push("studio.dsp_title")
+    k.push("studio.gate_open")
+    k.push("studio.gate_closed")
+    k.push("studio.dsp_swaps")
+    k.push("studio.dsp_gain")
+    k.push("studio.dsp_gate")
+    k.push("studio.dsp_bypass")
+    k.push("studio.dsp_timing")
+    k.push("studio.dsp_mix")
+    k.push("studio.dsp_mix_sub")
+    k.push("studio.dsp_bus_levels")
+    k.push("studio.dsp_sidetone_on")
+    k.push("studio.dsp_sidetone_off")
+    k.push("studio.dsp_lvl_fmt")
+    k.push("studio.out_section")
+    k.push("studio.in_section")
+    k.push("studio.adv_expand")
+    k.push("studio.adv_collapse")
+    k.push("studio.bt_connected")
+    k.push("studio.usb_connected")
+    k.push("studio.virt_ready")
+    k.push("studio.wired_connected")
+    k.push("studio.bt_anti_muffle")
+    k.push("studio.vmic_short")
+    k.push("sidebar.bus_ready_t1")
+    k.push("sidebar.bus_ready_t0")
+    k.push("sidebar.bt_guard_short")
+    k.push("sync.header_title")
+    k.push("sync.header_sub")
+    k.push("sync.toggle_on")
+    k.push("sync.toggle_off")
+    k.push("sync.card_a")
+    k.push("sync.card_b")
+    k.push("sync.delay_short")
+    k.push("sync.calib_bar_title")
+    k.push("sync.calib_btn_play")
+    k.push("sync.calib_btn_stop")
+    k.push("sync.calib_hint_short")
+    k.push("routing.simple_title")
+    k.push("routing.bus_strip_t0")
+    k.push("routing.bus_strip_t1")
+    k.push("routing.bus_strip_t2")
+    k.push("pop.section_out")
+    k.push("pop.section_mic")
+    k.push("pop.section_dual")
+    k.push("pop.open_sone")
+    k.push("tip.search_title")
+    k.push("tip.search_meta")
+    // Profiles
+    k.push("profile.dual-bt-cinema")
+    k.push("profile.focus-call")
+    k.push("profile.studio-desk")
+    k.push("profile.stream-mic-bus")
+    // Sync
+    k.push("sync.system_audio")
+    k.push("sync.virtual_speaker")
+    k.push("sync.btn_stop")
+    k.push("sync.btn_start")
+    k.push("sync.listener_a")
+    k.push("sync.listener_b")
+    k.push("sync.mute")
+    k.push("sync.muted")
+    k.push("sync.output_volume")
+    k.push("sync.lr_balance")
+    k.push("sync.latency_offset")
+    k.push("sync.range_ms")
+    k.push("sync.unit_ms")
+    k.push("sync.locked")
+    k.push("sync.free_run")
+    k.push("sync.xruns_fmt")
+    k.push("sync.buffer_watermark")
+    k.push("sync.clock_locked")
+    k.push("sync.asrc_off")
+    k.push("sync.calib_title")
+    k.push("sync.calib_desc")
+    k.push("sync.calib_stop")
+    k.push("sync.calib_start")
+    k.push("sync.phase_locked")
+    k.push("sync.phase_adjust")
+    k.push("sync.master_title")
+    k.push("sync.master_sub")
+    k.push("sync.master_label")
+    k.push("sync.preset_0")
+    k.push("sync.preset_38")
+    k.push("sync.preset_65")
+    k.push("sync.reset_offsets")
+    k.push("sync.linked_status")
+    // Routing
+    k.push("routing.title")
+    k.push("routing.active_sessions")
+    k.push("routing.col_app")
+    k.push("routing.col_target")
+    k.push("routing.col_volume")
+    k.push("routing.col_state")
+    k.push("routing.state_on")
+    k.push("routing.state_off")
+    k.push("routing.fallback_target")
+    k.push("routing.bus_title")
+    k.push("routing.tier0_title")
+    k.push("routing.tier1_title")
+    k.push("routing.tier2_title")
+    k.push("routing.tier0_desc1")
+    k.push("routing.tier0_desc2")
+    k.push("routing.tier1_desc1")
+    k.push("routing.tier1_desc2")
+    k.push("routing.tier2_desc1")
+    k.push("routing.tier2_desc2")
+    k.push("routing.badge_active")
+    k.push("routing.badge_ready")
+    k.push("routing.badge_detected")
+    k.push("routing.badge_guide")
+    k.push("routing.badge_shm_ready")
+    k.push("routing.badge_scaffold")
+    k.push("routing.act_active")
+    k.push("routing.act_guide")
+    k.push("routing.act_switch")
+    // Bus & Transport
+    k.push("bus.tier0_label")
+    k.push("bus.tier1_label")
+    k.push("bus.tier2_label")
+    k.push("bus.status_t0")
+    k.push("bus.status_t1")
+    k.push("bus.status_t2_ready")
+    k.push("bus.status_t2_shm")
+    k.push("transport.system")
+    k.push("transport.analog")
+    k.push("transport.sysvad")
+    k.push("transport.vbcable")
+    k.push("transport.sone_vad")
+    // Tray Flyout
+    k.push("pop.bt_safe")
+    k.push("pop.bt_off")
+    k.push("pop.mute")
+    k.push("pop.muted")
+    k.push("pop.mic_locked")
+    k.push("pop.dual_out")
+    k.push("pop.status_locked")
+    k.push("pop.status_off")
+    k.push("pop.sync_on")
+    k.push("pop.sync_off")
+    k.push("pop.nudge")
+    k.push("pop.scene_cinema")
+    k.push("pop.scene_call")
+    k.push("pop.scene_desk")
+    k.push("pop.open_studio")
+    // Onboarding
+    k.push("onb.welcome")
+    k.push("onb.question")
+    k.push("onb.subtitle")
+    k.push("onb.i0_title")
+    k.push("onb.i0_desc")
+    k.push("onb.i1_title")
+    k.push("onb.i1_desc")
+    k.push("onb.i2_title")
+    k.push("onb.i2_desc")
+    k.push("onb.i3_title")
+    k.push("onb.i3_desc")
+    k.push("onb.cap_dual_title")
+    k.push("onb.cap_dual_l1")
+    k.push("onb.cap_dual_l2")
+    k.push("onb.cap_dual_badge")
+    k.push("onb.cap_mic_title")
+    k.push("onb.cap_mic_l1")
+    k.push("onb.cap_mic_l2")
+    k.push("onb.cap_mic_badge")
+    k.push("onb.cap_app_title")
+    k.push("onb.cap_app_l1")
+    k.push("onb.cap_app_l2")
+    k.push("onb.cap_app_badge")
+    k.push("onb.cap_quick_title")
+    k.push("onb.cap_quick_l1")
+    k.push("onb.cap_quick_l2")
+    k.push("onb.cap_quick_badge")
+    k.push("onb.s2_dual_title")
+    k.push("onb.s2_dual_sub")
+    k.push("onb.s2_dual_a_t")
+    k.push("onb.s2_dual_a_d")
+    k.push("onb.s2_dual_a_b")
+    k.push("onb.s2_dual_b_t")
+    k.push("onb.s2_dual_b_d")
+    k.push("onb.s2_dual_pipe_t")
+    k.push("onb.s2_dual_pipe_t1")
+    k.push("onb.s2_dual_pipe_t0")
+    k.push("onb.s2_dual_rem_t")
+    k.push("onb.s2_dual_rem_d")
+    k.push("onb.s2_mic_title")
+    k.push("onb.s2_mic_sub")
+    k.push("onb.s2_mic_bus_t")
+    k.push("onb.s2_mic_bus_t1")
+    k.push("onb.s2_mic_bus_t0")
+    k.push("onb.s2_mic_desk_t")
+    k.push("onb.s2_mic_desk_d")
+    k.push("onb.s2_mic_bt_t")
+    k.push("onb.s2_mic_bt_d")
+    k.push("onb.s2_mic_on")
+    k.push("onb.s2_mic_off")
+    k.push("onb.s2_app_title")
+    k.push("onb.s2_app_sub")
+    k.push("onb.s2_app_c1_t")
+    k.push("onb.s2_app_c1_d")
+    k.push("onb.s2_app_c2_t")
+    k.push("onb.s2_app_c2_d")
+    k.push("onb.s2_app_c3_t")
+    k.push("onb.s2_app_c3_d")
+    k.push("onb.s2_app_c4_t")
+    k.push("onb.s2_app_c4_d")
+    k.push("onb.s2_quick_title")
+    k.push("onb.s2_quick_sub")
+    k.push("onb.s2_quick_c1_t")
+    k.push("onb.s2_quick_c1_d")
+    k.push("onb.s2_quick_c1_b")
+    k.push("onb.s2_quick_c2_t")
+    k.push("onb.s2_quick_c2_d")
+    k.push("onb.s2_quick_c3_t")
+    k.push("onb.s2_quick_c3_d")
+    k.push("onb.s2_quick_enabled")
+    k.push("onb.skip")
+    k.push("onb.back")
+    k.push("onb.continue")
+    k.push("onb.launch")
+    // Command Palette
+    k.push("pal.placeholder")
+    k.push("pal.grp_actions")
+    k.push("pal.grp_outputs")
+    k.push("pal.grp_inputs")
+    k.push("pal.act_mute")
+    k.push("pal.act_unmute")
+    k.push("pal.act_mute_sub")
+    k.push("pal.act_cycle_mic")
+    k.push("pal.act_cycle_mic_sub")
+    k.push("pal.act_sync_start")
+    k.push("pal.act_sync_stop")
+    k.push("pal.act_sync_sub")
+    k.push("pal.act_lang")
+    k.push("pal.act_lang_sub")
+    k.push("pal.default_output")
+    k.push("pal.default_mic")
+    // Toasts
+    k.push("toast.lang_zh")
+    k.push("toast.lang_en")
+    k.push("toast.mic_muted")
+    k.push("toast.mic_live")
+    k.push("toast.mic_switched")
+    k.push("toast.sync_started")
+    k.push("toast.sync_stopped")
+    k.push("toast.default_set")
+    k.push("toast.default_updated")
+    k.push("toast.comms_updated")
+    k.push("toast.profile_applied")
+    k.push("toast.scene_applied")
+    k.push("toast.preset_applied")
+    k.push("toast.app_routed")
+    k.push("toast.hfp_armed")
+    k.push("toast.hfp_paused")
+    k.push("toast.calib_started")
+    k.push("toast.calib_stopped")
+    k.push("toast.tier_updated")
+    k.push("toast.preset_offset_applied")
+    k.push("toast.offsets_reset")
+    // CLI
+    k.push("cli.endpoints_hdr")
+    k.push("cli.bus_hdr")
+    k.push("cli.active_tier")
+    k.push("cli.driver")
+    k.push("cli.yes")
+    k.push("cli.no")
+    k.push("cli.status")
+    k.push("cli.default_tag")
+    return move k
+}
+
+pub fn en_msg(key: String) -> String {
+    return match key {
+        "app.title" => "Sone — Studio Audio Control",
+        "app.version" => "Sone v0.1.0 (Native Windows Audio Studio)",
+        "nav.studio" => "Sound",
+        "nav.sync" => "Dual Audio",
+        "nav.routing" => "Apps",
+        "sidebar.live_fanout" => "Live fan-out",
+        "sidebar.output_signal" => "Output signal",
+        "sidebar.buffer_health" => "Sync buffer health",
+        "sidebar.bt_guard" => "BT HFP Guard",
+        "topbar.jump_to" => "Jump to...",
+        "topbar.lang_zh" => "中文",
+        "topbar.lang_en" => "EN",
+        "tip.theme_title" => "Switch theme",
+        "tip.theme_dark" => "Dark studio",
+        "tip.theme_light" => "Light studio",
+        "tip.calib_title" => "Pulse calibration",
+        "tip.calib_meta" => "15ms sync click",
+        "tip.popover_title" => "Tray quick-switch",
+        "tip.popover_meta" => "360x520 glass popover",
+        "tip.guide_title" => "Setup guide",
+        "tip.guide_meta" => "Tier 0/1/2 onboarding",
+        "studio.profiles" => "Profiles",
+        "studio.hfp_protected" => "BT Hi-Fi Stereo protected",
+        "studio.hfp_paused" => "BT stereo lock paused",
+        "studio.vmic_hint" => "Virtual Mic locked in Zoom / Discord · hot-swap anytime",
+        "studio.swap_favorite" => "Swap favorite",
+        "studio.mute_mic" => "Mute mic",
+        "studio.muted_unmute" => "Muted (Unmute)",
+        "studio.outputs" => "Output devices",
+        "studio.outputs_sub" => "Speakers, monitors & Bluetooth A2DP",
+        "studio.inputs" => "Input devices",
+        "studio.inputs_sub_locked" => "Mic lock active · decoupled from speaker",
+        "studio.inputs_sub_free" => "Microphones & virtual capture bus",
+        "studio.default_mic_fallback" => "Default microphone",
+        "studio.default_out_fallback" => "Default output",
+        "studio.tag_default" => "Default",
+        "studio.tag_comms" => "Comms",
+        "studio.muted" => "Muted",
+        "studio.dsp_title" => "Active virtual mic DSP",
+        "studio.gate_open" => "Gate open",
+        "studio.gate_closed" => "Gate closed",
+        "studio.dsp_swaps" => "Hot-swaps: {count} · Click-free 12ms ramp",
+        "studio.dsp_gain" => "Input gain",
+        "studio.dsp_gate" => "Noise gate",
+        "studio.dsp_bypass" => "Bypass",
+        "studio.dsp_timing" => "Atk {atk}ms · Rel {rel}ms",
+        "studio.dsp_mix" => "Multi-mic mix",
+        "studio.dsp_mix_sub" => "Secondary mic blend",
+        "studio.dsp_bus_levels" => "Bus levels",
+        "studio.dsp_sidetone_on" => "Sidetone on",
+        "studio.dsp_sidetone_off" => "Sidetone off",
+        "studio.dsp_lvl_fmt" => "In {in_db} · Out {out_db}",
+        "studio.out_section" => "Output",
+        "studio.in_section" => "Microphone",
+        "studio.adv_expand" => "Virtual mic options ›",
+        "studio.adv_collapse" => "Hide options ⌄",
+        "studio.bt_connected" => "Bluetooth · Connected",
+        "studio.usb_connected" => "USB · Connected",
+        "studio.virt_ready" => "Virtual · Ready",
+        "studio.wired_connected" => "Audio · Connected",
+        "studio.bt_anti_muffle" => "BT Hi-Fi",
+        "studio.vmic_short" => "Virtual mic locked · switch anytime",
+        "sidebar.bus_ready_t1" => "Virtual bus ready",
+        "sidebar.bus_ready_t0" => "Zero-driver mode",
+        "sidebar.bt_guard_short" => "BT Hi-Fi Guard",
+        "sync.header_title" => "Dual Bluetooth sync",
+        "sync.header_sub" => "Play system audio to two headsets together",
+        "sync.toggle_on" => "Sync on",
+        "sync.toggle_off" => "Enable sync",
+        "sync.card_a" => "Headset A",
+        "sync.card_b" => "Headset B",
+        "sync.delay_short" => "Delay",
+        "sync.calib_bar_title" => "Align & presets",
+        "sync.calib_btn_play" => "Play sync clicks",
+        "sync.calib_btn_stop" => "Stop clicks",
+        "sync.calib_hint_short" => "Adjust delay until both clicks merge",
+        "routing.simple_title" => "App volume & output",
+        "routing.bus_strip_t0" => "Virtual audio bus: Tier 0 zero-driver · Switch mode ›",
+        "routing.bus_strip_t1" => "Virtual audio bus: Tier 1 ready · Switch mode ›",
+        "routing.bus_strip_t2" => "Virtual audio bus: Tier 2 WaveRT · Switch mode ›",
+        "pop.section_out" => "Output",
+        "pop.section_mic" => "Microphone",
+        "pop.section_dual" => "Dual Bluetooth",
+        "pop.open_sone" => "Open Sone",
+        "tip.search_title" => "Quick search",
+        "tip.search_meta" => "Ctrl+K",
+        "profile.dual-bt-cinema" => "Dual BT Cinema",
+        "profile.focus-call" => "Focus Call",
+        "profile.studio-desk" => "Studio Desk",
+        "profile.stream-mic-bus" => "Stream & Mic Bus",
+        "sync.system_audio" => "System Audio",
+        "sync.virtual_speaker" => "Sone Virtual Speaker",
+        "sync.btn_stop" => "Sync live · Stop",
+        "sync.btn_start" => "Start dual sync",
+        "sync.listener_a" => "Listener A",
+        "sync.listener_b" => "Listener B",
+        "sync.mute" => "Mute",
+        "sync.muted" => "Muted",
+        "sync.output_volume" => "Output volume",
+        "sync.lr_balance" => "L / R balance",
+        "sync.latency_offset" => "Latency offset",
+        "sync.range_ms" => "0 – 400 ms",
+        "sync.unit_ms" => " ms",
+        "sync.locked" => " · Locked",
+        "sync.free_run" => " · Free-run",
+        "sync.xruns_fmt" => "{xruns} xruns  ·  p99 {us} us",
+        "sync.buffer_watermark" => "Buffer watermark {pct}%",
+        "sync.clock_locked" => "Clock locked",
+        "sync.asrc_off" => "ASRC off",
+        "sync.calib_title" => "Pulse calibrate",
+        "sync.calib_desc" => "Hear two clicks become one — adjust offset until both headsets fuse sharply.",
+        "sync.calib_stop" => "Stop calibration",
+        "sync.calib_start" => "Pulse calibrate",
+        "sync.phase_locked" => "Phase locked · ASRC",
+        "sync.phase_adjust" => "Adjust to fuse waves",
+        "sync.master_title" => "Master volume & presets",
+        "sync.master_sub" => "Scale both headphones proportionally",
+        "sync.master_label" => "Linked master level",
+        "sync.preset_0" => "0 ms · Wired + BT",
+        "sync.preset_38" => "+38 ms · Over-ear + Bud",
+        "sync.preset_65" => "+65 ms · Speaker + BT",
+        "sync.reset_offsets" => "Reset offsets",
+        "sync.linked_status" => "Linked",
+        "routing.title" => "Per-app audio routing",
+        "routing.active_sessions" => "{count} active sessions",
+        "routing.col_app" => "Application",
+        "routing.col_target" => "Target output",
+        "routing.col_volume" => "Volume",
+        "routing.col_state" => "State",
+        "routing.state_on" => "On",
+        "routing.state_off" => "Off",
+        "routing.fallback_target" => "Sone Virtual Speaker (Dual BT)",
+        "routing.bus_title" => "Virtual audio bus",
+        "routing.tier0_title" => "Tier 0 · Zero-driver",
+        "routing.tier1_title" => "Tier 1 · Signed cable",
+        "routing.tier2_title" => "Tier 2 · Sone WaveRT",
+        "routing.tier0_desc1" => "Works instantly with zero install. Captures system",
+        "routing.tier0_desc2" => "audio cleanly while excluding Sone itself.",
+        "routing.tier1_desc1" => "Uses Virtual-Audio-Driver or VB-CABLE as a clean",
+        "routing.tier1_desc2" => "PCM pipe for virtual Speaker & Mic.",
+        "routing.tier2_desc1" => "Zero-copy shared-memory kernel scaffold",
+        "routing.tier2_desc2" => "(driver/sone-vad) for studio-grade routing.",
+        "routing.badge_active" => "Active",
+        "routing.badge_ready" => "Ready",
+        "routing.badge_detected" => "Detected",
+        "routing.badge_guide" => "Install guide",
+        "routing.badge_shm_ready" => "SHM ready",
+        "routing.badge_scaffold" => "Scaffold",
+        "routing.act_active" => "Active routing backend",
+        "routing.act_guide" => "Click for guided install",
+        "routing.act_switch" => "Click to switch tier",
+        "bus.tier0_label" => "Tier 0 · Zero-Driver Loopback",
+        "bus.tier1_label" => "Tier 1 · Signed Virtual Cable",
+        "bus.tier2_label" => "Tier 2 · Sone WaveRT SHM",
+        "bus.status_t0" => "Ready · Zero-Driver Process Loopback",
+        "bus.status_t1" => "Active · Mapped as Sone Virtual Speaker & Mic",
+        "bus.status_t2_ready" => "Ready · Sone VAD Driver Detected",
+        "bus.status_t2_shm" => "Active · Sone WaveRT SHM Connected",
+        "transport.system" => "System",
+        "transport.analog" => "Analog",
+        "transport.sysvad" => "Virtual (SysVAD)",
+        "transport.vbcable" => "Virtual (VB-CABLE)",
+        "transport.sone_vad" => "Sone VAD",
+        "pop.bt_safe" => "A2DP Safe",
+        "pop.bt_off" => "HFP off",
+        "pop.mute" => "Mute",
+        "pop.muted" => "Muted",
+        "pop.mic_locked" => "Microphone · Virtual Mic locked",
+        "pop.dual_out" => "Dual sync output",
+        "pop.status_locked" => "Locked",
+        "pop.status_off" => "Off",
+        "pop.sync_on" => "Dual Sync active",
+        "pop.sync_off" => "Enable Dual Sync",
+        "pop.nudge" => "Sync nudge",
+        "pop.scene_cinema" => "Cinema",
+        "pop.scene_call" => "Call",
+        "pop.scene_desk" => "Desk",
+        "pop.open_studio" => "Open Studio",
+        "onb.welcome" => "Welcome to Sone",
+        "onb.question" => "What would you like Sone to do?",
+        "onb.subtitle" => "Pick a starting workflow — controls adapt automatically.",
+        "onb.i0_title" => "Quick mic & speaker switching",
+        "onb.i0_desc" => "1-second tray switching — zero driver required.",
+        "onb.i1_title" => "Dual Bluetooth movie sync",
+        "onb.i1_desc" => "Two Bluetooth headsets synced with millisecond offset.",
+        "onb.i2_title" => "Glitch-free call & stream mic",
+        "onb.i2_desc" => "Lock Zoom/Discord/OBS with Hi-Fi BT protection.",
+        "onb.i3_title" => "Per-app audio routing",
+        "onb.i3_desc" => "Route Chrome, games & calls to separate outputs.",
+        "onb.cap_dual_title" => "Dual-BT cinema sync preset",
+        "onb.cap_dual_l1" => "Streams system audio simultaneously to both",
+        "onb.cap_dual_l2" => "headsets with 0-400ms offset & ASRC drift lock.",
+        "onb.cap_dual_badge" => "0–400ms offset · ASRC drift lock",
+        "onb.cap_mic_title" => "Call & stream mic preset",
+        "onb.cap_mic_l1" => "Locks Zoom, Discord & OBS to Sone Virtual Mic",
+        "onb.cap_mic_l2" => "so hot-swapping physical mics never drops calls.",
+        "onb.cap_mic_badge" => "Hi-Fi BT A2DP Shield · 12ms soft mute",
+        "onb.cap_app_title" => "Per-app patchbay preset",
+        "onb.cap_app_l1" => "Pins Chrome, calls & music to separate devices",
+        "onb.cap_app_l2" => "with live per-app volume meters and dropdowns.",
+        "onb.cap_app_badge" => "Tier 0 / Tier 1 / Tier 2 Virtual Bus",
+        "onb.cap_quick_title" => "Zero-driver tray switcher",
+        "onb.cap_quick_l1" => "Pins favorite mics & speakers to the tray flyout",
+        "onb.cap_quick_l2" => "with instant Ctrl+Shift+M mute & 0% idle CPU.",
+        "onb.cap_quick_badge" => "Instant · No driver or admin needed",
+        "onb.s2_dual_title" => "Dual Bluetooth Movie Sync",
+        "onb.s2_dual_sub" => "Two headphones ready — adjust delay until Pulse Calibrate clicks fuse into one.",
+        "onb.s2_dual_a_t" => "Headphone A · Sony WH-1000XM5",
+        "onb.s2_dual_a_d" => "Primary reference stream · 0 ms baseline",
+        "onb.s2_dual_a_b" => "Synced",
+        "onb.s2_dual_b_t" => "Headphone B · AirPods Pro 2",
+        "onb.s2_dual_b_d" => "Fine-tuned delay + ASRC clock-drift lock",
+        "onb.s2_dual_pipe_t" => "Virtual speaker pipe",
+        "onb.s2_dual_pipe_t1" => "Tier 1 signed virtual speaker detected",
+        "onb.s2_dual_pipe_t0" => "Tier 0 zero-driver WASAPI loopback",
+        "onb.s2_dual_rem_t" => "Tray flyout & global hotkeys",
+        "onb.s2_dual_rem_d" => "1-second tray switch & Ctrl+Shift+M global mute.",
+        "onb.s2_mic_title" => "Glitch-Free Call & Stream Mic",
+        "onb.s2_mic_sub" => "Apps stay locked to Sone Virtual Mic while you hot-swap physical mics anytime.",
+        "onb.s2_mic_bus_t" => "Virtual driver bus",
+        "onb.s2_mic_bus_t1" => "Signed virtual audio driver detected",
+        "onb.s2_mic_bus_t0" => "Optional Tier 1 driver unlocks full virtual mic",
+        "onb.s2_mic_desk_t" => "Primary desk mic · Shure MV7",
+        "onb.s2_mic_desk_d" => "12ms click-free soft-mute + noise gate armed",
+        "onb.s2_mic_bt_t" => "Keep BT in Hi-Fi Stereo (A2DP)",
+        "onb.s2_mic_bt_d" => "Blocks 8 kHz HFP downgrade during calls",
+        "onb.s2_mic_on" => "On",
+        "onb.s2_mic_off" => "Off",
+        "onb.s2_app_title" => "Per-App Audio Routing",
+        "onb.s2_app_sub" => "Starter output assignments for your active apps — change anytime.",
+        "onb.s2_app_c1_t" => "Chrome  →  Sone Virtual Speaker",
+        "onb.s2_app_c1_d" => "Movies & tabs routed to dual-BT fan-out.",
+        "onb.s2_app_c2_t" => "Discord & Zoom  →  Sony WH-1000XM5",
+        "onb.s2_app_c2_d" => "Calls stay crisp in stereo with desk mic.",
+        "onb.s2_app_c3_t" => "OBS Studio  →  Studio Monitors",
+        "onb.s2_app_c3_d" => "Monitoring isolated from browser and calls.",
+        "onb.s2_app_c4_t" => "3-tier bus summary",
+        "onb.s2_app_c4_d" => "Tier 0 ready · Tier 1 signed cable detected.",
+        "onb.s2_quick_title" => "Zero-Driver Quick Switch Ready",
+        "onb.s2_quick_sub" => "No virtual driver needed — switch devices in 1 second from your tray.",
+        "onb.s2_quick_c1_t" => "Favorite mics · Shure MV7 & Elgato Wave:3",
+        "onb.s2_quick_c1_d" => "Shown directly in the bottom-right tray flyout",
+        "onb.s2_quick_c1_b" => "2 pinned",
+        "onb.s2_quick_c2_t" => "Global hard-mute hotkey",
+        "onb.s2_quick_c2_d" => "Click-free 12ms mute ramp anywhere",
+        "onb.s2_quick_c3_t" => "Close-to-tray flyout",
+        "onb.s2_quick_c3_d" => "Sleeps silently in tray at 0% idle CPU",
+        "onb.s2_quick_enabled" => "Enabled",
+        "onb.skip" => "Skip & explore everything",
+        "onb.back" => "Back",
+        "onb.continue" => "Continue",
+        "onb.launch" => "Launch preset",
+        "pal.placeholder" => "Search devices, profiles, or actions...",
+        "pal.grp_actions" => "Actions",
+        "pal.grp_outputs" => "Outputs",
+        "pal.grp_inputs" => "Inputs",
+        "pal.act_mute" => "Mute global microphone",
+        "pal.act_unmute" => "Unmute global microphone",
+        "pal.act_mute_sub" => "12ms click-free ramp",
+        "pal.act_cycle_mic" => "Cycle favorite microphone",
+        "pal.act_cycle_mic_sub" => "Zero-drop virtual bus swap",
+        "pal.act_sync_start" => "Start Dual-Bluetooth sync",
+        "pal.act_sync_stop" => "Stop Dual-Bluetooth sync",
+        "pal.act_sync_sub" => "ASRC clock-drift lock",
+        "pal.act_lang" => "Switch language / 切换语言",
+        "pal.act_lang_sub" => "Switch to Simplified Chinese (中文)",
+        "pal.default_output" => "Default output",
+        "pal.default_mic" => "Default mic",
+        "toast.lang_zh" => "Switched to Simplified Chinese",
+        "toast.lang_en" => "Switched to English",
+        "toast.mic_muted" => "Microphone muted",
+        "toast.mic_live" => "Microphone live",
+        "toast.mic_switched" => "Microphone switched",
+        "toast.sync_started" => "Dual-BT sync started",
+        "toast.sync_stopped" => "Dual-BT sync stopped",
+        "toast.default_set" => "Default set",
+        "toast.default_updated" => "Default device updated",
+        "toast.comms_updated" => "Comms device updated",
+        "toast.profile_applied" => "Profile applied",
+        "toast.scene_applied" => "Scene applied",
+        "toast.preset_applied" => "Preset applied",
+        "toast.app_routed" => "App output routed",
+        "toast.hfp_armed" => "BT HFP guard armed",
+        "toast.hfp_paused" => "BT HFP guard paused",
+        "toast.calib_started" => "Calibration pulse active",
+        "toast.calib_stopped" => "Calibration stopped",
+        "toast.tier_updated" => "Virtual bus tier updated",
+        "toast.preset_offset_applied" => "Sync offset preset applied",
+        "toast.offsets_reset" => "Sync offsets reset",
+        "cli.endpoints_hdr" => "Sone Audio Endpoints:",
+        "cli.bus_hdr" => "Sone Virtual Bus Status:",
+        "cli.active_tier" => "Active tier: ",
+        "cli.driver" => "Driver: ",
+        "cli.yes" => "yes",
+        "cli.no" => "no",
+        "cli.status" => "Status: ",
+        "cli.default_tag" => " [Default]",
+        _ => "",
+    }
+}
+
+pub fn zh_msg(key: String) -> String {
+    return match key {
+        "app.title" => "Sone — 音频工作台",
+        "app.version" => "Sone v0.1.0（原生 Windows 音频工作台）",
+        "nav.studio" => "声音",
+        "nav.sync" => "双耳机",
+        "nav.routing" => "应用",
+        "sidebar.live_fanout" => "实时扇出",
+        "sidebar.output_signal" => "输出信号",
+        "sidebar.buffer_health" => "同步缓冲健康",
+        "sidebar.bt_guard" => "蓝牙保真防护",
+        "topbar.jump_to" => "跳转至...",
+        "topbar.lang_zh" => "中文",
+        "topbar.lang_en" => "EN",
+        "tip.theme_title" => "切换外观",
+        "tip.theme_dark" => "深色工作台",
+        "tip.theme_light" => "浅色工作台",
+        "tip.calib_title" => "脉冲校准",
+        "tip.calib_meta" => "15ms 同步滴答脉冲",
+        "tip.popover_title" => "托盘快捷面板",
+        "tip.popover_meta" => "360×520 毛玻璃浮窗",
+        "tip.guide_title" => "新手引导",
+        "tip.guide_meta" => "Tier 0/1/2 配置向导",
+        "studio.profiles" => "预设",
+        "studio.hfp_protected" => "蓝牙立体声已保护",
+        "studio.hfp_paused" => "蓝牙保真已暂停",
+        "studio.vmic_hint" => "虚拟麦常驻 Zoom / 微信 · 物理麦随时热切",
+        "studio.swap_favorite" => "切换常用麦",
+        "studio.mute_mic" => "静音麦克风",
+        "studio.muted_unmute" => "已静音（取消）",
+        "studio.outputs" => "输出设备",
+        "studio.outputs_sub" => "扬声器、监听音箱与蓝牙 A2DP",
+        "studio.inputs" => "输入设备",
+        "studio.inputs_sub_locked" => "麦克风已锁定 · 与输出解耦",
+        "studio.inputs_sub_free" => "物理麦克风与虚拟采集总线",
+        "studio.default_mic_fallback" => "默认麦克风",
+        "studio.default_out_fallback" => "默认输出",
+        "studio.tag_default" => "默认",
+        "studio.tag_comms" => "通话",
+        "studio.muted" => "已静音",
+        "studio.dsp_title" => "当前虚拟麦 DSP",
+        "studio.gate_open" => "噪声门已开",
+        "studio.gate_closed" => "噪声门已关",
+        "studio.dsp_swaps" => "热切 {count} 次 · 12ms 无爆音淡入淡出",
+        "studio.dsp_gain" => "输入增益",
+        "studio.dsp_gate" => "噪声门",
+        "studio.dsp_bypass" => "旁通",
+        "studio.dsp_timing" => "起音 {atk}ms · 释放 {rel}ms",
+        "studio.dsp_mix" => "多麦混音",
+        "studio.dsp_mix_sub" => "副麦混入比例",
+        "studio.dsp_bus_levels" => "总线电平",
+        "studio.dsp_sidetone_on" => "耳返开启",
+        "studio.dsp_sidetone_off" => "耳返关闭",
+        "studio.dsp_lvl_fmt" => "输入 {in_db} · 输出 {out_db}",
+        "studio.out_section" => "扬声器 / 耳机",
+        "studio.in_section" => "麦克风",
+        "studio.adv_expand" => "虚拟麦高级调节 ›",
+        "studio.adv_collapse" => "收起高级调节 ⌄",
+        "studio.bt_connected" => "蓝牙 · 已连接",
+        "studio.usb_connected" => "USB · 已连接",
+        "studio.virt_ready" => "虚拟设备 · 已就绪",
+        "studio.wired_connected" => "有线 · 已连接",
+        "studio.bt_anti_muffle" => "蓝牙防变音",
+        "studio.vmic_short" => "虚拟麦常驻，随时切换不掉线",
+        "sidebar.bus_ready_t1" => "虚拟声卡已就绪",
+        "sidebar.bus_ready_t0" => "零驱动模式",
+        "sidebar.bt_guard_short" => "BT 保真防护",
+        "sync.header_title" => "双蓝牙同步输出",
+        "sync.header_sub" => "将系统声音实时同步到两副耳机",
+        "sync.toggle_on" => "同步中",
+        "sync.toggle_off" => "开启同步",
+        "sync.card_a" => "耳机 A",
+        "sync.card_b" => "耳机 B",
+        "sync.delay_short" => "延迟对齐",
+        "sync.calib_bar_title" => "听声校准与预设",
+        "sync.calib_btn_play" => "播放校准滴答声",
+        "sync.calib_btn_stop" => "停止校准",
+        "sync.calib_hint_short" => "拖动延迟直到两耳声音重合",
+        "routing.simple_title" => "应用音量与输出",
+        "routing.bus_strip_t0" => "虚拟声卡：Tier 0 零驱动 · 切换模式 ›",
+        "routing.bus_strip_t1" => "虚拟声卡：Tier 1 已就绪 · 切换模式 ›",
+        "routing.bus_strip_t2" => "虚拟声卡：Tier 2 WaveRT · 切换模式 ›",
+        "pop.section_out" => "输出",
+        "pop.section_mic" => "麦克风",
+        "pop.section_dual" => "双蓝牙同步",
+        "pop.open_sone" => "打开 Sone",
+        "tip.search_title" => "快捷搜索",
+        "tip.search_meta" => "Ctrl+K",
+        "profile.dual-bt-cinema" => "双蓝牙影院",
+        "profile.focus-call" => "专注通话",
+        "profile.studio-desk" => "桌面工作台",
+        "profile.stream-mic-bus" => "直播麦总线",
+        "sync.system_audio" => "系统音频",
+        "sync.virtual_speaker" => "Sone 虚拟喇叭",
+        "sync.btn_stop" => "同步中 · 停止",
+        "sync.btn_start" => "开启双蓝牙同步",
+        "sync.listener_a" => "聆听者 A",
+        "sync.listener_b" => "聆听者 B",
+        "sync.mute" => "静音",
+        "sync.muted" => "已静音",
+        "sync.output_volume" => "输出音量",
+        "sync.lr_balance" => "左右平衡",
+        "sync.latency_offset" => "延迟偏移",
+        "sync.range_ms" => "0 – 400 ms",
+        "sync.unit_ms" => " ms",
+        "sync.locked" => " · 已锁定",
+        "sync.free_run" => " · 自由运行",
+        "sync.xruns_fmt" => "{xruns} 次欠载  ·  p99 {us} us",
+        "sync.buffer_watermark" => "缓冲水位 {pct}%",
+        "sync.clock_locked" => "时钟已锁定",
+        "sync.asrc_off" => "ASRC 已关",
+        "sync.calib_title" => "脉冲校准",
+        "sync.calib_desc" => "听两声滴答合二为一 — 调整延迟直到双耳重合",
+        "sync.calib_stop" => "停止校准",
+        "sync.calib_start" => "开始校准",
+        "sync.phase_locked" => "相位已锁定 · ASRC",
+        "sync.phase_adjust" => "微调延迟重合波形",
+        "sync.master_title" => "主音量联动与同步预设",
+        "sync.master_sub" => "同步缩放两副耳机音量",
+        "sync.master_label" => "联动主音量",
+        "sync.preset_0" => "0 ms · 有线 + 蓝牙",
+        "sync.preset_38" => "+38 ms · 头戴 + 入耳",
+        "sync.preset_65" => "+65 ms · 音箱 + 蓝牙",
+        "sync.reset_offsets" => "重置偏移",
+        "sync.linked_status" => "已联动",
+        "routing.title" => "按应用音频分流",
+        "routing.active_sessions" => "{count} 个活跃会话",
+        "routing.col_app" => "应用",
+        "routing.col_target" => "目标输出",
+        "routing.col_volume" => "音量",
+        "routing.col_state" => "状态",
+        "routing.state_on" => "开启",
+        "routing.state_off" => "静音",
+        "routing.fallback_target" => "Sone 虚拟喇叭（双蓝牙）",
+        "routing.bus_title" => "虚拟音频总线",
+        "routing.tier0_title" => "Tier 0 · 零驱动",
+        "routing.tier1_title" => "Tier 1 · 已签名虚拟声卡",
+        "routing.tier2_title" => "Tier 2 · Sone WaveRT",
+        "routing.tier0_desc1" => "免装驱动即开即用，纯净捕获系统音频",
+        "routing.tier0_desc2" => "并自动排除 Sone 自身播放声。",
+        "routing.tier1_desc1" => "通过已签名虚拟声卡或 VB-CABLE 构成",
+        "routing.tier1_desc2" => "低延迟 PCM 管道，驱动虚拟喇叭与麦克风。",
+        "routing.tier2_desc1" => "零拷贝共享内存内核驱动框架",
+        "routing.tier2_desc2" => "（driver/sone-vad），面向专业工作台。",
+        "routing.badge_active" => "当前启用",
+        "routing.badge_ready" => "就绪",
+        "routing.badge_detected" => "已检测",
+        "routing.badge_guide" => "安装引导",
+        "routing.badge_shm_ready" => "共享内存就绪",
+        "routing.badge_scaffold" => "驱动框架",
+        "routing.act_active" => "当前路由后端",
+        "routing.act_guide" => "点击查看安装引导",
+        "routing.act_switch" => "点击切换至此层级",
+        "bus.tier0_label" => "Tier 0 · 零驱动环回",
+        "bus.tier1_label" => "Tier 1 · 已签名虚拟声卡",
+        "bus.tier2_label" => "Tier 2 · Sone WaveRT SHM",
+        "bus.status_t0" => "就绪 · 零驱动进程环回",
+        "bus.status_t1" => "运行中 · 已映射为 Sone 虚拟喇叭与麦克风",
+        "bus.status_t2_ready" => "就绪 · 已检测到 Sone VAD 驱动",
+        "bus.status_t2_shm" => "运行中 · Sone WaveRT 共享内存已连接",
+        "transport.system" => "系统",
+        "transport.analog" => "模拟",
+        "transport.sysvad" => "虚拟（SysVAD）",
+        "transport.vbcable" => "虚拟（VB-CABLE）",
+        "transport.sone_vad" => "Sone VAD",
+        "pop.bt_safe" => "蓝牙保真",
+        "pop.bt_off" => "防护关闭",
+        "pop.mute" => "静音",
+        "pop.muted" => "已静音",
+        "pop.mic_locked" => "麦克风 · 虚拟麦已锁定",
+        "pop.dual_out" => "双蓝牙同步输出",
+        "pop.status_locked" => "已锁定",
+        "pop.status_off" => "已关闭",
+        "pop.sync_on" => "双蓝牙同步已开启",
+        "pop.sync_off" => "开启双蓝牙同步",
+        "pop.nudge" => "延迟微调",
+        "pop.scene_cinema" => "影院",
+        "pop.scene_call" => "通话",
+        "pop.scene_desk" => "桌面",
+        "pop.open_studio" => "打开工作台",
+        "onb.welcome" => "欢迎使用 Sone",
+        "onb.question" => "你希望 Sone 帮你做什么？",
+        "onb.subtitle" => "选择一个常用场景，工作台与控制项将自动适配。",
+        "onb.i0_title" => "极速切换麦与扬声器",
+        "onb.i0_desc" => "托盘一键秒切，免装驱动零负担。",
+        "onb.i1_title" => "双蓝牙影院同步",
+        "onb.i1_desc" => "两副蓝牙耳机毫秒级同步，支持脉冲校准。",
+        "onb.i2_title" => "不断麦通话与直播",
+        "onb.i2_desc" => "常驻虚拟麦防掉线，同时锁定蓝牙立体声。",
+        "onb.i3_title" => "按应用音频分流",
+        "onb.i3_desc" => "将浏览器、游戏与会议分流至不同输出设备。",
+        "onb.cap_dual_title" => "双蓝牙影院同步预设",
+        "onb.cap_dual_l1" => "将系统音频实时扇出至两副蓝牙耳机，支持",
+        "onb.cap_dual_l2" => "0–400ms 独立延迟偏移与 ASRC 时钟防漂移。",
+        "onb.cap_dual_badge" => "0–400ms 对齐 · ASRC 防漂移",
+        "onb.cap_mic_title" => "通话与直播虚拟麦预设",
+        "onb.cap_mic_l1" => "让 Zoom、微信与 OBS 常驻 Sone 虚拟麦，",
+        "onb.cap_mic_l2" => "随时热切物理麦克风也不会断麦或掉线。",
+        "onb.cap_mic_badge" => "蓝牙 A2DP 保真防护 · 12ms 软静音",
+        "onb.cap_app_title" => "按应用音频路由预设",
+        "onb.cap_app_l1" => "为浏览器、通话与音乐分别指定输出设备，",
+        "onb.cap_app_l2" => "配备实时独立电平条与丝滑下拉菜单。",
+        "onb.cap_app_badge" => "Tier 0 / Tier 1 / Tier 2 虚拟总线",
+        "onb.cap_quick_title" => "零驱动托盘极速切换",
+        "onb.cap_quick_l1" => "将常用麦与扬声器固定在右下角托盘浮窗，",
+        "onb.cap_quick_l2" => "支持 Ctrl+Shift+M 软静音，静默 0% CPU。",
+        "onb.cap_quick_badge" => "开箱即用 · 无需驱动或管理员权限",
+        "onb.s2_dual_title" => "双蓝牙影院同步已就绪",
+        "onb.s2_dual_sub" => "两副耳机已就位 — 开启脉冲校准，调整延迟直到滴答声合二为一。",
+        "onb.s2_dual_a_t" => "耳机 A · Sony WH-1000XM5",
+        "onb.s2_dual_a_d" => "主参考音频流 · 0 ms 基准",
+        "onb.s2_dual_a_b" => "已同步",
+        "onb.s2_dual_b_t" => "耳机 B · AirPods Pro 2",
+        "onb.s2_dual_b_d" => "独立延迟偏移 + ASRC 时钟锁定",
+        "onb.s2_dual_pipe_t" => "虚拟喇叭管道",
+        "onb.s2_dual_pipe_t1" => "已检测到 Tier 1 已签名虚拟喇叭",
+        "onb.s2_dual_pipe_t0" => "使用 Tier 0 零驱动 WASAPI 环回",
+        "onb.s2_dual_rem_t" => "托盘悬浮窗与全局快捷键",
+        "onb.s2_dual_rem_d" => "点击右下角图标 1 秒切换，Ctrl+Shift+M 全局静音。",
+        "onb.s2_mic_title" => "不断麦通话与直播预设",
+        "onb.s2_mic_sub" => "应用始终锁定在 Sone 虚拟麦，物理麦可随时无感热切。",
+        "onb.s2_mic_bus_t" => "虚拟驱动总线",
+        "onb.s2_mic_bus_t1" => "已检测到已签名虚拟音频驱动",
+        "onb.s2_mic_bus_t0" => "可选装 Tier 1 驱动以解锁完整虚拟麦",
+        "onb.s2_mic_desk_t" => "主桌面麦 · Shure MV7",
+        "onb.s2_mic_desk_d" => "12ms 无爆音软静音与噪声门已就绪",
+        "onb.s2_mic_bt_t" => "锁定蓝牙立体声保真（A2DP）",
+        "onb.s2_mic_bt_d" => "通话期间自动拦截 8 kHz HFP 音质劣化",
+        "onb.s2_mic_on" => "开启",
+        "onb.s2_mic_off" => "关闭",
+        "onb.s2_app_title" => "按应用音频分流预设",
+        "onb.s2_app_sub" => "已为活跃应用准备推荐输出分配，之后可随时调整。",
+        "onb.s2_app_c1_t" => "Chrome  →  Sone 虚拟喇叭",
+        "onb.s2_app_c1_d" => "影片与网页音频自动扇出至双蓝牙耳机。",
+        "onb.s2_app_c2_t" => "Discord & Zoom  →  Sony WH-1000XM5",
+        "onb.s2_app_c2_d" => "语音通话保持高保真立体声并搭配桌面麦。",
+        "onb.s2_app_c3_t" => "OBS Studio  →  Studio Monitors",
+        "onb.s2_app_c3_d" => "监听声音与浏览器及通话音频完全隔离。",
+        "onb.s2_app_c4_t" => "三层虚拟总线概览",
+        "onb.s2_app_c4_d" => "Tier 0 就绪 · Tier 1 已签名声卡已检测。",
+        "onb.s2_quick_title" => "零驱动极速切换已就绪",
+        "onb.s2_quick_sub" => "无需安装任何虚拟驱动 — 点击托盘即可 1 秒切换设备。",
+        "onb.s2_quick_c1_t" => "常用麦克风 · Shure MV7 与 Elgato Wave:3",
+        "onb.s2_quick_c1_d" => "直接固定在右下角托盘浮窗中",
+        "onb.s2_quick_c1_b" => "已固定 2 个",
+        "onb.s2_quick_c2_t" => "全局软静音快捷键",
+        "onb.s2_quick_c2_d" => "任意窗口 12ms 无爆音淡入淡出静音",
+        "onb.s2_quick_c3_t" => "关闭至托盘浮窗",
+        "onb.s2_quick_c3_d" => "静默驻留托盘，空闲 CPU 占用严格 0%",
+        "onb.s2_quick_enabled" => "已启用",
+        "onb.skip" => "跳过并自由探索",
+        "onb.back" => "返回",
+        "onb.continue" => "继续",
+        "onb.launch" => "启动预设",
+        "pal.placeholder" => "搜索设备、预设或快捷操作...",
+        "pal.grp_actions" => "快捷操作",
+        "pal.grp_outputs" => "输出设备",
+        "pal.grp_inputs" => "输入设备",
+        "pal.act_mute" => "全局静音麦克风",
+        "pal.act_unmute" => "取消全局静音",
+        "pal.act_mute_sub" => "12ms 无爆音淡入淡出",
+        "pal.act_cycle_mic" => "切换常用麦克风",
+        "pal.act_cycle_mic_sub" => "虚拟总线零断连热切",
+        "pal.act_sync_start" => "开启双蓝牙同步",
+        "pal.act_sync_stop" => "停止双蓝牙同步",
+        "pal.act_sync_sub" => "ASRC 时钟防漂移锁定",
+        "pal.act_lang" => "切换语言 / Switch language",
+        "pal.act_lang_sub" => "切换至 English (EN)",
+        "pal.default_output" => "默认输出",
+        "pal.default_mic" => "默认麦克风",
+        "toast.lang_zh" => "已切换为简体中文",
+        "toast.lang_en" => "Switched to English",
+        "toast.mic_muted" => "麦克风已静音",
+        "toast.mic_live" => "麦克风已开启",
+        "toast.mic_switched" => "已切换麦克风",
+        "toast.sync_started" => "双蓝牙同步已开启",
+        "toast.sync_stopped" => "双蓝牙同步已停止",
+        "toast.default_set" => "已设为默认",
+        "toast.default_updated" => "默认设备已更新",
+        "toast.comms_updated" => "通话设备已更新",
+        "toast.profile_applied" => "已应用预设",
+        "toast.scene_applied" => "已切换场景",
+        "toast.preset_applied" => "已启动预设",
+        "toast.app_routed" => "已更新应用输出",
+        "toast.hfp_armed" => "蓝牙保真防护已开启",
+        "toast.hfp_paused" => "蓝牙保真防护已暂停",
+        "toast.calib_started" => "校准脉冲已开启",
+        "toast.calib_stopped" => "校准脉冲已停止",
+        "toast.tier_updated" => "虚拟总线层级已更新",
+        "toast.preset_offset_applied" => "已应用延迟预设",
+        "toast.offsets_reset" => "已重置延迟偏移",
+        "cli.endpoints_hdr" => "Sone 音频端点：",
+        "cli.bus_hdr" => "Sone 虚拟总线状态：",
+        "cli.active_tier" => "当前层级：",
+        "cli.driver" => "驱动后端：",
+        "cli.yes" => "是",
+        "cli.no" => "否",
+        "cli.status" => "状态：",
+        "cli.default_tag" => " [默认]",
+        _ => "",
+    }
+}
+
+/// Builds an `x.i18n.catalog.MessageCatalog` populated from the single-source tables.
+pub fn build_catalog() -> MessageCatalog {
+    let mut cat = MessageCatalog.new(LANG_EN_US)
+    let keys = all_keys()
+    let mut i: i64 = 0
+    while i < keys.len() {
+        let key = keys[i]
+        let ev = en_msg(key)
+        let zv = zh_msg(key)
+        if byte_len(ev) > 0 {
+            cat.set_message(LANG_EN_US, key, ev)
+        }
+        if byte_len(zv) > 0 {
+            cat.set_message(LANG_ZH_CN, key, zv)
+        }
+        i = i + 1
+    }
+    return move cat
+}
+
+/// Zero-allocation fast message lookup with `en-US` fallback.
+pub fn tr(lang: String, key: String) -> String {
+    if is_zh(lang) {
+        let zv = zh_msg(key)
+        if byte_len(zv) > 0 { return zv }
+    }
+    let ev = en_msg(key)
+    if byte_len(ev) > 0 { return ev }
+    return key
+}
+
+/// Single-parameter formatted lookup powered by `x.i18n.catalog.interpolate_template_locale`.
+pub fn tr_1(lang: String, key: String, p1_k: String, p1_v: String) -> String {
+    let tmpl = tr(lang, key)
+    let params: [1]MessageParam = [MessageParam.new(p1_k, p1_v)]
+    return interpolate_template_locale(lang, tmpl, params[0..1])
+}
+
+/// Two-parameter formatted lookup powered by `x.i18n.catalog.interpolate_template_locale`.
+pub fn tr_2(lang: String, key: String, p1_k: String, p1_v: String, p2_k: String, p2_v: String) -> String {
+    let tmpl = tr(lang, key)
+    let params: [2]MessageParam = [
+        MessageParam.new(p1_k, p1_v),
+        MessageParam.new(p2_k, p2_v),
+    ]
+    return interpolate_template_locale(lang, tmpl, params[0..2])
+}
+
+pub fn tr_count(lang: String, key: String, count: i64) -> String {
+    return tr_1(lang, key, "count", fmt_i64(count))
+}
+
+pub fn tr_u64(lang: String, key: String, count: u64) -> String {
+    return tr_1(lang, key, "count", fmt_u64(count))
+}
+
+pub fn tr_transport_label(lang: String, transport: i32) -> String {
+    return match transport {
+        1 => "USB",
+        2 => "BT A2DP",
+        3 => "BT HFP",
+        4 => "HDMI / DP",
+        5 => tr(lang, "transport.analog"),
+        6 => tr(lang, "transport.sysvad"),
+        7 => tr(lang, "transport.vbcable"),
+        8 => tr(lang, "transport.sone_vad"),
+        _ => tr(lang, "transport.system"),
+    }
+}
+
+pub fn tr_bus_tier_label(lang: String, tier: i32) -> String {
+    return match tier {
+        0 => tr(lang, "bus.tier0_label"),
+        1 => tr(lang, "bus.tier1_label"),
+        2 => tr(lang, "bus.tier2_label"),
+        _ => tr(lang, "bus.tier0_label"),
+    }
+}
+
+pub fn tr_bus_status_text(lang: String, active_tier: i32, shm_connected: bool) -> String {
+    if active_tier == 2 {
+        return if shm_connected { tr(lang, "bus.status_t2_shm") } else { tr(lang, "bus.status_t2_ready") }
+    }
+    if active_tier == 1 {
+        return tr(lang, "bus.status_t1")
+    }
+    return tr(lang, "bus.status_t0")
+}
+
+pub fn tr_profile_name(lang: String, profile_id: String, fallback: String) -> String {
+    let key = "profile." + profile_id
+    let v = if is_zh(lang) { zh_msg(key) } else { en_msg(key) }
+    if byte_len(v) > 0 { return v }
+    return fallback
+}
+
+pub fn tr_listener_label(lang: String, slot_idx: i64, fallback: String) -> String {
+    if fallback == "Listener A" || (slot_idx == 0 && byte_len(fallback) == 0) {
+        return tr(lang, "sync.listener_a")
+    }
+    if fallback == "Listener B" || (slot_idx == 1 && byte_len(fallback) == 0) {
+        return tr(lang, "sync.listener_b")
+    }
+    return fallback
+}

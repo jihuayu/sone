@@ -34,6 +34,7 @@ pub struct SoneConfigState {
     pub sync_target_a_delay_ms: f32 = 38.0,
     pub sync_target_b_delay_ms: f32 = 12.0,
     pub global_mic_muted: bool = false,
+    pub locale: String = "auto",
 }
 
 pub fn default_config_path() -> String {
@@ -262,7 +263,9 @@ pub fn encode_config_json(cfg: SoneConfigState, profiles: []AudioProfile) -> Str
     b.push_str(fmt_i64(builtin.lossy_to[i64](cfg.sync_target_b_delay_ms * 10.0 + 0.5)))
     b.push_str(",\"global_mic_muted\":")
     b.push_str(if cfg.global_mic_muted { "true" } else { "false" })
-    b.push_str(",\"profiles\":[")
+    b.push_str(",\"locale\":\"")
+    push_json_esc(mut b, if byte_len(cfg.locale) > 0 { cfg.locale } else { "auto" })
+    b.push_str("\",\"profiles\":[")
     let n = profiles.len()
     let mut i: i64 = 0
     while i < n {
@@ -349,6 +352,11 @@ pub fn decode_config_json(raw: String) -> Result[(SoneConfigState, Vec[AudioProf
             cfg.sync_target_b_delay_ms = builtin.lossy_to[f32](t) * 0.1
         } else if key == "global_mic_muted" {
             cfg.global_mic_muted = c.read_bool() catch { false }
+        } else if key == "locale" {
+            cfg.locale = c.read_string() catch { "auto" }
+            if byte_len(cfg.locale) == 0 {
+                cfg.locale = "auto"
+            }
         } else if key == "profiles" {
             c.expect_array_start() catch {
                 c.skip_value() catch { break }

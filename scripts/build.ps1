@@ -56,7 +56,7 @@ try {
     }
 
     if ($TestKova -or $All) {
-        Write-Host "[Sone] Running Kova core, routing & B/S remote tests..." -ForegroundColor Cyan
+        Write-Host "[Sone] Running Kova core, i18n & UI craft tests..." -ForegroundColor Cyan
         python src/pal/build_native_pal.py --run-kova-tests
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }

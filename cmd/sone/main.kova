@@ -2,14 +2,13 @@
 //!
 //! Supported commands:
 //!   sone
-//!   sone --demo --view {studio,sync,routing} --screenshot <path> --width 1440 --height 900
+//!   sone --demo --view {studio,sync,routing} --lang {zh,en,auto} --screenshot <path> --width 1440 --height 900
 //!   sone --demo --popover --screenshot <path>
 //!   sone --demo --onboarding --screenshot <path>
 //!   sone list
 //!   sone switch --mic <id> --speaker <id>
 //!   sone dual --a <id> --b <id> --offset-ms <n>
 //!   sone driver status
-//!   sone serve --port 8095
 //!   sone --version | --smoke
 package cmd.sone.main
 
@@ -17,9 +16,12 @@ import std.fmt.{fmt_i64, fmt_u64}
 import std.io.{println}
 import std.os.{args}
 import std.text.{byte_at, byte_len}
+import x.sone.i18n.messages.{
+    LANG_AUTO, parse_lang_pref, resolve_active_lang, tr, tr_bus_status_text,
+    tr_bus_tier_label, tr_transport_label,
+}
 import x.sone.model.engine.{SoneEngine}
-import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_DEFAULT_ALL, bus_tier_label, transport_label}
-import x.sone.service.bs_server.{SoneServeConfig, run_sone_server}
+import x.sone.model.types.{FLOW_CAPTURE, FLOW_RENDER, ROLE_DEFAULT_ALL}
 import x.sone.ui.app.{SoneAppConfig, run_sone_app}
 
 pub struct CliParsed {
@@ -28,6 +30,7 @@ pub struct CliParsed {
     pub light_mode: bool = false,
     pub reduced_motion: bool = false,
     pub view: String = "studio",
+    pub lang: String = "auto",
     pub show_palette: bool = false,
     pub show_popover: bool = false,
     pub show_onboarding: bool = false,
@@ -43,7 +46,6 @@ pub struct CliParsed {
     pub dual_a: String = "",
     pub dual_b: String = "",
     pub offset_ms: f32 = 0.0,
-    pub serve_port: u16 = 8095,
 }
 
 fn parse_u64_str(s: String, fallback: u64) -> u64 {
@@ -77,8 +79,6 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
             out.command = "dual"
         } else if a == "driver" && out.command == "gui" {
             out.command = "driver"
-        } else if a == "serve" && out.command == "gui" {
-            out.command = "serve"
         } else if a == "--demo" {
             out.demo = true
         } else if a == "--light" {
@@ -104,6 +104,9 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
         } else if a == "--view" && i + 1 < argv.len() {
             i = i + 1
             out.view = argv[i]
+        } else if a == "--lang" && i + 1 < argv.len() {
+            i = i + 1
+            out.lang = parse_lang_pref(argv[i])
         } else if a == "--screenshot" && i + 1 < argv.len() {
             i = i + 1
             out.screenshot_path = argv[i]
@@ -131,10 +134,6 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
         } else if a == "--offset-ms" && i + 1 < argv.len() {
             i = i + 1
             out.offset_ms = builtin.lossy_to[f32](parse_u64_str(argv[i], 0))
-        } else if a == "--port" && i + 1 < argv.len() {
-            i = i + 1
-            let p = parse_u64_str(argv[i], 8095)
-            out.serve_port = builtin.truncate[u16](if p == 0 || p > 65535 { 8095 } else { p })
         }
         i = i + 1
     }
@@ -145,43 +144,32 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
 pub fn main() -> void {
     let argv = args()
     let cli = parse_cli_args(argv.as_slice())
-    if cli.command == "serve" {
-        let scfg = SoneServeConfig {
-            port: cli.serve_port,
-            demo_mode: cli.demo,
-        }
-        println("Sone Remote listening on http://127.0.0.1:" + fmt_u64(builtin.to[u64](scfg.port)))
-        match run_sone_server(scfg) {
-            Ok(n) => { println("Sone Remote exited requests=" + fmt_u64(builtin.lossy_to[u64](n))) },
-            Err(err) => { println("Sone Remote error: " + err) },
-        }
-        return
-    }
+    let lang = resolve_active_lang(cli.lang)
     if cli.command == "version" {
-        println("Sone v0.1.0 (Native Windows Audio Studio)")
+        println(tr(lang, "app.version"))
         return
     }
     if cli.command == "list" {
         let engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
-        println("Sone Audio Endpoints:")
+        println(tr(lang, "cli.endpoints_hdr"))
         let mut i: i64 = 0
         while i < engine.endpoints.len() {
             let ep = engine.endpoints[i]
             let flow = if ep.flow == FLOW_RENDER { "OUT" } else if ep.flow == FLOW_CAPTURE { "IN " } else { "ALL" }
-            let def_tag = if ep.is_default_console { " [Default]" } else { "" }
-            println("  " + flow + "  " + ep.name + " (" + transport_label(ep.transport) + ")" + def_tag + "  id=" + ep.id)
+            let def_tag = if ep.is_default_console { tr(lang, "cli.default_tag") } else { "" }
+            println("  " + flow + "  " + ep.name + " (" + tr_transport_label(lang, ep.transport) + ")" + def_tag + "  id=" + ep.id)
             i = i + 1
         }
         return
     }
     if cli.command == "driver" {
         let engine = if cli.demo { SoneEngine.new_demo() } else { SoneEngine.new_live() }
-        println("Sone Virtual Bus Status:")
-        println("  Active tier: " + bus_tier_label(engine.bus.active_tier))
-        println("  Driver: " + engine.bus.driver_name)
-        println("  Tier 1 available: " + (if engine.bus.tier1_available { "yes" } else { "no" }))
-        println("  Tier 2 available: " + (if engine.bus.tier2_available { "yes" } else { "no" }))
-        println("  Status: " + engine.bus.status_text)
+        println(tr(lang, "cli.bus_hdr"))
+        println("  " + tr(lang, "cli.active_tier") + tr_bus_tier_label(lang, engine.bus.active_tier))
+        println("  " + tr(lang, "cli.driver") + engine.bus.driver_name)
+        println("  Tier 1: " + tr(lang, if engine.bus.tier1_available { "cli.yes" } else { "cli.no" }))
+        println("  Tier 2: " + tr(lang, if engine.bus.tier2_available { "cli.yes" } else { "cli.no" }))
+        println("  " + tr(lang, "cli.status") + tr_bus_status_text(lang, engine.bus.active_tier, engine.bus.shm_connected))
         return
     }
     if cli.command == "switch" {
@@ -216,13 +204,14 @@ pub fn main() -> void {
     }
 
     let app_cfg = SoneAppConfig {
-        title: "Sone — Studio Audio Control",
+        title: tr(lang, "app.title"),
         width_px: cli.width_px,
         height_px: cli.height_px,
         demo: cli.demo,
         light_mode: cli.light_mode,
         reduced_motion: cli.reduced_motion,
         view: cli.view,
+        lang: if cli.lang == LANG_AUTO { LANG_AUTO } else { cli.lang },
         show_palette: cli.show_palette,
         show_popover: cli.show_popover,
         show_onboarding: cli.show_onboarding,

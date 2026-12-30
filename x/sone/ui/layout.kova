@@ -9,21 +9,21 @@ import x.ui.math_util.{max_f32}
 import x.ui.shadcn.components.{bounds}
 import x.ui.shadcn.craft.{CRAFT_ROW_HEIGHT, OPTICAL_GRID_UNIT, clamp_tooltip_x, hit_flush_toolbar}
 
-pub const SIDEBAR_W: f32 = 248.0
+pub const SIDEBAR_W: f32 = 228.0
 pub const TOPBAR_H: f32 = 56.0
 pub const SPINE_X: f32 = 20.0
 pub const NAV_ROW_H: f32 = CRAFT_ROW_HEIGHT
 pub const NAV_COUNT: i64 = 3
-pub const CONTENT_PAD_X: f32 = 28.0
-pub const CONTENT_GAP: f32 = 20.0
+pub const CONTENT_PAD_X: f32 = 36.0
+pub const CONTENT_GAP: f32 = 24.0
 pub const TOOLBAR_BTN_SIZE: f32 = 36.0
-pub const TOOLBAR_COUNT: i64 = 5
+pub const TOOLBAR_COUNT: i64 = 2
 
-/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar.
-pub const SIDEBAR_WIDGET_COUNT: i64 = 3
+/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar (now ultra-quiet: 1).
+pub const SIDEBAR_WIDGET_COUNT: i64 = 1
 
-pub const POPOVER_W: f32 = 360.0
-pub const POPOVER_H: f32 = 520.0
+pub const POPOVER_W: f32 = 340.0
+pub const POPOVER_H: f32 = 460.0
 pub const PALETTE_W: f32 = 620.0
 pub const PALETTE_H: f32 = 412.0
 pub const ONBOARD_W: f32 = 880.0
@@ -40,8 +40,8 @@ pub struct SoneLayout {
     pub wave_widget_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub tick_widget_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub hfp_switch_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-    pub remote_switch_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub toast_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub lang_pill_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub search_trigger_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub palette_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub popover_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
@@ -59,18 +59,18 @@ pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
     let tb_w = TOOLBAR_BTN_SIZE * builtin.lossy_to[f32](TOOLBAR_COUNT)
     let tb_x = snap_grid(w - CONTENT_PAD_X - tb_w)
     let tb_y = snap_grid((TOPBAR_H - TOOLBAR_BTN_SIZE) * 0.5)
-    let sr_w: f32 = 220.0
-    let sr_x = snap_grid(tb_x - 16.0 - sr_w)
-    let sr_y = snap_grid((TOPBAR_H - 32.0) * 0.5)
+    let lang_w: f32 = 80.0
+    let lang_x = snap_grid(tb_x - 12.0 - lang_w)
+    let lang_y = snap_grid((TOPBAR_H - 30.0) * 0.5)
+    let sr_x = tb_x + TOOLBAR_BTN_SIZE
+    let sr_y = tb_y
 
-    // Sidebar micro-widgets (strictly 3 — C108)
+    // Ultra-quiet sidebar footer (single quiet BT Hi-Fi toggle + bus status dot)
     let inner_w = SIDEBAR_W - 24.0
-    let switches_y = h - 132.0
-    let hfp_r = bounds(12.0, switches_y, inner_w, 34.0)
-    let rem_r = bounds(12.0, switches_y + 38.0, inner_w, 34.0)
-    let tick_r = bounds(12.0, switches_y - 68.0, inner_w, 48.0)
-    let wave_r = bounds(12.0, switches_y - 136.0, inner_w, 54.0)
-    let toast_r = bounds(12.0, h - 48.0, inner_w, 34.0)
+    let hfp_r = bounds(12.0, h - 54.0, inner_w, 34.0)
+    let tick_r = bounds(12.0, h - 88.0, inner_w, 28.0)
+    let wave_r = bounds(0.0, 0.0, 0.0, 0.0)
+    let toast_r = bounds(12.0, h - 134.0, inner_w, 34.0)
 
     let pal_x = snap_grid((w - PALETTE_W) * 0.5)
     let pal_y = snap_grid(max_f32(64.0, h * 0.19))
@@ -90,9 +90,9 @@ pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
         wave_widget_rect: wave_r,
         tick_widget_rect: tick_r,
         hfp_switch_rect: hfp_r,
-        remote_switch_rect: rem_r,
         toast_rect: toast_r,
-        search_trigger_rect: bounds(sr_x, sr_y, sr_w, 32.0),
+        lang_pill_rect: bounds(lang_x, lang_y, lang_w, 30.0),
+        search_trigger_rect: bounds(sr_x, sr_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE),
         palette_rect: bounds(pal_x, pal_y, PALETTE_W, PALETTE_H),
         popover_rect: bounds(pop_x, pop_y, POPOVER_W, POPOVER_H),
         onboard_rect: bounds(onb_x, onb_y, ONBOARD_W, ONBOARD_H),

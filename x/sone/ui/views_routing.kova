@@ -1,24 +1,21 @@
-//! Sone L4 View 3 — Per-App Audio Routing & 3-Tier Virtual Bus Manager.
+//! Sone L4 View 3 — Apps (Pure EarTrumpet Minimalism).
 //!
-//! Features:
-//!   - 3-Tier Virtual Audio Bus cards (Tier 0 Zero-Driver / Tier 1 Signed Cable / Tier 2 Sone VAD)
-//!   - Clean app routing rows (`Chrome`, `Discord`, `Spotify`, `Zoom`, etc.) with live peak bar,
-//!     independent volume slider, mute toggle, and target Output/Input dropdown selector
-//!   - Dropdown submenu guarded by `SafeTriangle` (`SubmenuAimState`) in `overlays.kova`
+//! Clean borderless rows separated by faint hairlines & generous whitespace:
+//!   - ZERO bordered boxes around each row, ZERO PID clutter
+//!   - App name + target output dropdown + ONE silky silver-white volume slider + %
+//!   - Single slim bottom virtual bus status strip (click cycles Tier 0/1/2)
 package x.sone.ui.views_routing
 
-import std.fmt.{fmt_i64, fmt_u64}
-import std.text.{byte_at, byte_len, byte_slice}
+import std.fmt.{fmt_i64}
+import std.text.{byte_len}
+import x.sone.i18n.messages.{tr, tr_count}
 import x.sone.model.engine.{SoneEngine}
 import x.sone.model.types.{
     BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD,
     FLOW_CAPTURE, FLOW_RENDER,
 }
-import x.sone.ui.layout.{CONTENT_GAP, SoneLayout, rect_contains}
-import x.sone.ui.theme.{
-    CARD_RADIUS, SoneTheme, paint_capsule_slider, paint_concentric_pill,
-    paint_signal_dot_pill, paint_stereo_dbfs_meter, paint_studio_card,
-}
+import x.sone.ui.layout.{SoneLayout, rect_contains}
+import x.sone.ui.theme.{SoneTheme, paint_apple_slider}
 import x.ui.{SurfaceRect}
 import x.ui.kit.vector_icons.{IconId, paint_icon}
 import x.ui.math_util.{clamp01_f32, max_f32}
@@ -26,9 +23,8 @@ import x.ui.paint.{Paint, Painter, RRect}
 import x.ui.shadcn.components.{bounds, label_width, paint_label}
 import x.ui.shadcn.theme.{alpha_tint}
 
-pub const TIER_SECTION_H: f32 = 152.0
-pub const APP_ROW_H: f32 = 58.0
-pub const APP_ROW_GAP: f32 = 6.0
+pub const APP_ROW_H: f32 = 66.0
+pub const BUS_STRIP_H: f32 = 44.0
 
 pub struct RoutingHit {
     pub kind: String = "",
@@ -63,6 +59,16 @@ fn clip_text(mut p: Painter, x: f32, cy: f32, w: f32, text: String, size: f32, c
     p.pop_clip_rect(depth)
 }
 
+fn next_tier(engine: SoneEngine) -> i32 {
+    if engine.bus.active_tier == BUS_TIER0_LOOPBACK {
+        return if engine.bus.tier1_available { BUS_TIER1_SIGNED_CABLE } else { BUS_TIER0_LOOPBACK }
+    }
+    if engine.bus.active_tier == BUS_TIER1_SIGNED_CABLE {
+        return if engine.bus.tier2_available { BUS_TIER2_SONE_VAD } else { BUS_TIER0_LOOPBACK }
+    }
+    return BUS_TIER0_LOOPBACK
+}
+
 pub fn paint_routing_view(
     mut p: Painter,
     t: SoneTheme,
@@ -71,206 +77,127 @@ pub fn paint_routing_view(
     hover_kind: String,
     hover_idx: i64,
     active_dropdown_idx: i64,
+    lang: String,
     dpi: f32,
 ) -> void {
     let c = lay.content_rect
-    let mut y = c.y
+    let mut y = c.y + 8.0
 
-    // 1) Per-App Audio Routing Table FIRST (EarTrumpet-grade daily flow)
-    paint_label(mut p, c.x + 2.0, y + 10.0, "Per-app audio routing", 14.5, t.primary_text, true)
-    let app_cnt = fmt_i64(engine.sessions.len()) + " active sessions"
-    paint_label(mut p, c.x + 168.0, y + 10.0, app_cnt, 12.0, t.meta_text, false)
+    // Clean header + bare session count
+    let r_title = tr(lang, "routing.simple_title")
+    paint_label(mut p, c.x, y + 14.0, r_title, 20.0, t.primary_text, true)
+    let app_cnt = tr_count(lang, "routing.active_sessions", engine.sessions.len())
+    paint_label(mut p, c.x + 16.0 + label_width(r_title, 20.0, true), y + 16.0, app_cnt, 12.5, t.meta_text, false)
 
-    // Subtle column headers aligned to exact row geometry
-    let col_hdr_y = y + 34.0
-    let out_dd_x = c.x + c.w * 0.38
-    let dd_w: f32 = 228.0
-    let vol_x = out_dd_x + dd_w + 24.0
-    let mute_x = c.x + c.w - 68.0
-    let pct_x = mute_x - 48.0
-    let vol_w = max_f32(100.0, pct_x - 14.0 - vol_x)
+    // Exact aligned columns
+    let out_dd_x = c.x + c.w * 0.28
+    let dd_w: f32 = 236.0
+    let vol_x = out_dd_x + dd_w + 32.0
+    let mute_x = c.x + c.w - 42.0
+    let pct_x = mute_x - 52.0
+    let vol_w = max_f32(140.0, pct_x - 16.0 - vol_x)
 
-    paint_label(mut p, c.x + 18.0, col_hdr_y, "Application", 11.0, t.meta_text, false)
-    paint_label(mut p, out_dd_x + 4.0, col_hdr_y, "Target output", 11.0, t.meta_text, false)
-    paint_label(mut p, vol_x, col_hdr_y, "Volume", 11.0, t.meta_text, false)
-    paint_label(mut p, mute_x + 8.0, col_hdr_y, "State", 11.0, t.meta_text, false)
+    y = y + 54.0
+    p.draw_rect(bounds(c.x, y, c.w, 1.0), Paint.fill(t.hairline))
 
-    let mut ry = y + 48.0
-    let bus_reserve_h: f32 = TIER_SECTION_H + 18.0
-    let max_app_y = c.y + c.h - bus_reserve_h
+    let max_app_y = c.y + c.h - BUS_STRIP_H - 20.0
     let mut i: i64 = 0
     while i < engine.sessions.len() {
-        if ry + APP_ROW_H > max_app_y + 2.0 { break }
+        if y + APP_ROW_H > max_app_y { break }
         let sess = engine.sessions[i]
-        let rr = bounds(c.x, ry, c.w, APP_ROW_H)
+        let rcy = y + APP_ROW_H * 0.5
         let is_hov = hover_kind == "app_row" && hover_idx == i
-        paint_studio_card(mut p, t, rr, CARD_RADIUS, is_hov || active_dropdown_idx == i, dpi)
-        let rcy = rr.y + rr.h * 0.5
 
-        // Monochrome app badge glyph (C104 — no rainbow app chips!)
-        let av_r = bounds(rr.x + 16.0, rcy - 16.0, 32.0, 32.0)
-        p.draw_rrect(RRect.uniform(av_r, 8.0), Paint.fill(if t.is_dark { 0xffffff0d } else { 0x09090b08 }))
-        paint_icon(mut p, IconId.Activity, av_r.x + 8.0, av_r.y + 8.0, 16.0, if sess.is_active { t.primary_text } else { t.icon_text }, dpi)
-
-        // App name + PID meta + compact live peak bar
-        let name_x = av_r.x + 44.0
-        clip_text(mut p, name_x, rcy - 8.0, out_dd_x - name_x - 24.0, sess.display_name, 13.0, t.primary_text, true)
-        let pid_meta = sess.process_name + " · PID " + fmt_u64(builtin.to[u64](sess.pid))
-        paint_label(mut p, name_x, rcy + 9.0, pid_meta, 10.5, t.meta_text, false)
-
-        let peak_x = out_dd_x - 108.0
-        if peak_x > name_x + 130.0 {
-            paint_stereo_dbfs_meter(mut p, t, bounds(peak_x, rcy - 4.0, 84.0, 8.0), sess.peak_level, sess.peak_level * 0.92, sess.muted, dpi)
+        if is_hov || active_dropdown_idx == i {
+            p.draw_rrect(RRect.uniform(bounds(c.x - 12.0, y + 4.0, c.w + 24.0, APP_ROW_H - 8.0), 12.0), Paint.fill(t.hover_fill))
         }
 
-        // Target output dropdown pill (crisp translucent surface + SafeTriangle submenu)
-        let dd_r = bounds(out_dd_x, rcy - 15.0, dd_w, 30.0)
-        let target_label = endpoint_short_name(engine, sess.render_endpoint_id, "Sone Virtual Speaker (Dual BT)")
-        let dd_bg = if active_dropdown_idx == i { alpha_tint(t.accent_bt, 34) } else if hover_kind == "app_dd" && hover_idx == i { t.active_fill } else if t.is_dark { 0xffffff0b } else { 0x09090b08 }
-        p.draw_rrect(RRect.uniform(dd_r, 8.0), Paint.fill(dd_bg))
-        if active_dropdown_idx == i {
-            p.draw_rrect(RRect.uniform(dd_r, 8.0), Paint.stroke_inside(alpha_tint(t.accent_bt, 110), 1.0))
-        }
-        clip_text(mut p, dd_r.x + 12.0, rcy, dd_r.w - 36.0, target_label, 12.0, t.primary_text, false)
-        paint_icon(mut p, IconId.ChevronDown, dd_r.x + dd_r.w - 22.0, rcy - 7.0, 14.0, t.icon_text, dpi)
+        // Calm monochrome app glyph tile
+        let av_r = bounds(c.x, rcy - 18.0, 36.0, 36.0)
+        p.draw_rrect(RRect.uniform(av_r, 10.0), Paint.fill(t.card_bg))
+        paint_icon(mut p, IconId.Activity, av_r.x + 10.0, av_r.y + 10.0, 16.0, if sess.muted { t.meta_text } else { t.primary_text }, dpi)
 
-        // Independent volume slider + %
-        paint_capsule_slider(
-            mut p, t, bounds(vol_x, rcy - 10.0, vol_w, 20.0),
-            sess.volume_scalar, t.accent_live, sess.muted,
-            hover_kind == "app_vol" && hover_idx == i,
-            dpi,
+        // App name (NO PID clutter!)
+        clip_text(mut p, av_r.x + 48.0, rcy, out_dd_x - (av_r.x + 48.0) - 20.0, sess.display_name, 14.0, if sess.muted { t.meta_text } else { t.primary_text }, true)
+
+        // Clean target output dropdown pill
+        let dd_r = bounds(out_dd_x, rcy - 17.0, dd_w, 34.0)
+        let target_label = endpoint_short_name(engine, sess.render_endpoint_id, tr(lang, "routing.fallback_target"))
+        let dd_bg = if active_dropdown_idx == i { alpha_tint(t.accent_bt, 32) } else { t.card_bg }
+        p.draw_rrect(RRect.uniform(dd_r, 10.0), Paint.fill(dd_bg))
+        clip_text(mut p, dd_r.x + 14.0, rcy, dd_r.w - 38.0, target_label, 12.5, t.primary_text, false)
+        paint_icon(mut p, IconId.ChevronDown, dd_r.x + dd_r.w - 24.0, rcy - 7.0, 14.0, t.icon_text, dpi)
+
+        // ONE thick silky silver-white Apple-style volume capsule slider
+        paint_apple_slider(
+            mut p, t, bounds(vol_x, rcy - 13.0, vol_w, 26.0),
+            if sess.muted { 0.0 } else { sess.volume_scalar },
+            sess.muted, hover_kind == "app_vol" && hover_idx == i, dpi,
         )
-        let v_txt = fmt_pct(sess.volume_scalar)
-        paint_label(mut p, pct_x + (38.0 - label_width(v_txt, 11.5, false)), rcy, v_txt, 11.5, t.meta_text, false)
 
-        // Mute toggle pill
-        let m_r = bounds(mute_x, rcy - 13.0, 52.0, 26.0)
-        let m_col = if sess.muted { t.accent_mute } else { t.icon_text }
-        paint_signal_dot_pill(mut p, t, m_r, m_col, if sess.muted { 36 } else { 14 }, dpi)
-        let m_lbl = if sess.muted { "Off" } else { "On" }
-        paint_label(mut p, m_r.x + (m_r.w - label_width(m_lbl, 11.0, true)) * 0.5, rcy, m_lbl, 11.0, if sess.muted { t.accent_mute } else { t.primary_text }, true)
+        // % readout
+        let v_txt = if sess.muted { "0%" } else { fmt_pct(sess.volume_scalar) }
+        paint_label(mut p, pct_x + (40.0 - label_width(v_txt, 12.5, true)), rcy, v_txt, 12.5, if sess.muted { t.accent_mute } else { t.primary_text }, true)
 
-        ry = ry + APP_ROW_H + APP_ROW_GAP
+        // Quiet circular mute toggle
+        let m_r = bounds(mute_x, rcy - 15.0, 30.0, 30.0)
+        p.draw_rrect(RRect.uniform(m_r, 15.0), Paint.fill(if sess.muted { alpha_tint(t.accent_mute, 34) } else { t.hover_fill }))
+        p.draw_circle(m_r.x + 15.0, rcy, 4.0, Paint.fill(if sess.muted { t.accent_mute } else { t.icon_text }))
+
+        y = y + APP_ROW_H
+        p.draw_rect(bounds(c.x, y, c.w, 1.0), Paint.fill(t.hairline))
         i = i + 1
     }
 
-    // 2) Calm bottom strip: Virtual Audio Bus Tier (plain language)
-    let by = c.y + c.h - TIER_SECTION_H
-    paint_label(mut p, c.x + 2.0, by + 10.0, "Virtual audio bus", 14.0, t.primary_text, true)
-    let bstat = engine.bus.status_text
-    paint_label(mut p, c.x + c.w - label_width(bstat, 11.5, false) - 2.0, by + 10.0, bstat, 11.5, t.meta_text, false)
-
-    let tier_w = (c.w - CONTENT_GAP * 2.0) / 3.0
-    let tier_titles: [3]String = [
-        "Tier 0 · Zero-driver",
-        "Tier 1 · Signed cable",
-        "Tier 2 · Sone WaveRT",
-    ]
-    let tier_descs: [3]String = [
-        "Works instantly with zero install. Captures system audio excluding Sone itself.",
-        "Uses Virtual-Audio-Driver or VB-CABLE as a clean PCM pipe for virtual Speaker & Mic.",
-        "Zero-copy shared-memory kernel scaffold (driver/sone-vad) for studio-grade routing.",
-    ]
-    let tier_badges: [3]String = [
-        "Ready",
-        if engine.bus.tier1_available { "Detected" } else { "Install guide" },
-        if engine.bus.tier2_available { "SHM ready" } else { "Scaffold" },
-    ]
-    let tier_ids: [3]i32 = [BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD]
-
-    let mut ti: i64 = 0
-    while ti < 3 {
-        let tr = bounds(c.x + builtin.lossy_to[f32](ti) * (tier_w + CONTENT_GAP), by + 28.0, tier_w, TIER_SECTION_H - 28.0)
-        let active = engine.bus.active_tier == tier_ids[ti]
-        let hov = hover_kind == "tier" && hover_idx == ti
-        paint_studio_card(mut p, t, tr, CARD_RADIUS, active || hov, dpi)
-        if active {
-            p.draw_rrect(RRect.uniform(tr, CARD_RADIUS), Paint.stroke_inside(alpha_tint(t.accent_bt, 110), 1.0))
-        }
-        let tx = tr.x + 18.0
-        paint_label(mut p, tx, tr.y + 24.0, tier_titles[ti], 13.0, t.primary_text, true)
-
-        let b_col = if active { t.accent_live } else if ti == 1 && engine.bus.tier1_available { t.accent_bt } else { t.meta_text }
-        let bl = if active { "Active" } else { tier_badges[ti] }
-        let bw = label_width(bl, 10.5, true) + 18.0
-        let br = bounds(tr.x + tr.w - 16.0 - bw, tr.y + 13.0, bw, 22.0)
-        paint_signal_dot_pill(mut p, t, br, b_col, if active { 34 } else { 18 }, dpi)
-        paint_label(mut p, br.x + 9.0, br.y + 11.0, bl, 10.5, b_col, true)
-
-        let desc = tier_descs[ti]
-        let d_depth = p.push_clip_rect(bounds(tx, tr.y + 44.0, tr.w - 36.0, 46.0))
-        paint_label(mut p, tx, tr.y + 54.0, slice_first_line(desc), 11.2, t.meta_text, false)
-        paint_label(mut p, tx, tr.y + 70.0, slice_second_line(desc), 11.2, t.meta_text, false)
-        p.pop_clip_rect(d_depth)
-
-        let act = if active { "Active routing backend" } else if ti == 1 && !engine.bus.tier1_available { "Click for guided install" } else { "Click to switch tier" }
-        paint_label(mut p, tx, tr.y + tr.h - 18.0, act, 11.0, if active { t.accent_live } else { t.icon_text }, active)
-        ti = ti + 1
+    // Bottom: ONE slim single-line virtual bus status strip
+    let strip_r = bounds(c.x, c.y + c.h - BUS_STRIP_H, c.w, BUS_STRIP_H)
+    p.draw_rrect(RRect.uniform(strip_r, 12.0), Paint.fill(if hover_kind == "tier" { t.card_bg_elevated } else { t.card_bg }))
+    let b_key = if engine.bus.active_tier == BUS_TIER2_SONE_VAD {
+        "routing.bus_strip_t2"
+    } else if engine.bus.active_tier == BUS_TIER1_SIGNED_CABLE {
+        "routing.bus_strip_t1"
+    } else {
+        "routing.bus_strip_t0"
     }
-}
-
-fn slice_first_line(s: String) -> String {
-    let n = byte_len(s)
-    if n <= 52 { return s }
-    let mut cut: i64 = 52
-    while cut > 20 && byte_at(s, cut) != 32 {
-        cut = cut - 1
-    }
-    return byte_slice(s, 0, cut)
-}
-
-fn slice_second_line(s: String) -> String {
-    let n = byte_len(s)
-    if n <= 52 { return "" }
-    let mut cut: i64 = 52
-    while cut > 20 && byte_at(s, cut) != 32 {
-        cut = cut - 1
-    }
-    return byte_slice(s, cut + 1, n)
+    p.draw_circle(strip_r.x + 20.0, strip_r.y + strip_r.h * 0.5, 3.5, Paint.fill(t.accent_bt))
+    paint_label(mut p, strip_r.x + 34.0, strip_r.y + strip_r.h * 0.5, tr(lang, b_key), 12.5, t.icon_text, false)
+    let _ = dpi
 }
 
 pub fn hit_test_routing_view(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f32) -> RoutingHit {
     let c = lay.content_rect
-    let by = c.y + c.h - TIER_SECTION_H
-    let tier_w = (c.w - CONTENT_GAP * 2.0) / 3.0
-    let tier_ids: [3]i32 = [BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD]
-    let mut ti: i64 = 0
-    while ti < 3 {
-        let tr = bounds(c.x + builtin.lossy_to[f32](ti) * (tier_w + CONTENT_GAP), by + 28.0, tier_w, TIER_SECTION_H - 28.0)
-        if rect_contains(tr, mx, my) {
-            return RoutingHit { kind: "tier", tier: tier_ids[ti], idx: ti }
-        }
-        ti = ti + 1
+    let strip_r = bounds(c.x, c.y + c.h - BUS_STRIP_H, c.w, BUS_STRIP_H)
+    if rect_contains(strip_r, mx, my) {
+        return RoutingHit { kind: "tier", tier: next_tier(engine), idx: 0 }
     }
 
-    let out_dd_x = c.x + c.w * 0.38
-    let dd_w: f32 = 228.0
-    let vol_x = out_dd_x + dd_w + 24.0
-    let mute_x = c.x + c.w - 68.0
-    let pct_x = mute_x - 48.0
-    let vol_w = max_f32(100.0, pct_x - 14.0 - vol_x)
+    let out_dd_x = c.x + c.w * 0.28
+    let dd_w: f32 = 236.0
+    let vol_x = out_dd_x + dd_w + 32.0
+    let mute_x = c.x + c.w - 42.0
+    let pct_x = mute_x - 52.0
+    let vol_w = max_f32(140.0, pct_x - 16.0 - vol_x)
 
-    let mut ry = c.y + 48.0
+    let mut y = c.y + 8.0 + 54.0
     let mut i: i64 = 0
     while i < engine.sessions.len() {
         let sess = engine.sessions[i]
-        let rr = bounds(c.x, ry, c.w, APP_ROW_H)
+        let rr = bounds(c.x, y, c.w, APP_ROW_H)
         if rect_contains(rr, mx, my) {
-            let rcy = rr.y + rr.h * 0.5
-            let dd_r = bounds(out_dd_x, rcy - 15.0, dd_w, 30.0)
+            let rcy = y + APP_ROW_H * 0.5
+            let dd_r = bounds(out_dd_x, rcy - 17.0, dd_w, 34.0)
             if rect_contains(dd_r, mx, my) {
                 return RoutingHit { kind: "app_dd", pid: sess.pid, flow: FLOW_RENDER, idx: i, anchor_rect: dd_r }
             }
-            if rect_contains(bounds(vol_x, rcy - 12.0, vol_w, 24.0), mx, my) {
+            if rect_contains(bounds(vol_x, rcy - 16.0, vol_w, 32.0), mx, my) {
                 let ratio = clamp01_f32((mx - vol_x) / max_f32(1.0, vol_w))
                 return RoutingHit { kind: "app_vol", pid: sess.pid, idx: i, value: ratio }
             }
-            if rect_contains(bounds(mute_x, rcy - 13.0, 52.0, 26.0), mx, my) {
+            if rect_contains(bounds(mute_x - 4.0, rcy - 18.0, 38.0, 36.0), mx, my) {
                 return RoutingHit { kind: "app_mute", pid: sess.pid, idx: i }
             }
         }
-        ry = ry + APP_ROW_H + APP_ROW_GAP
+        y = y + APP_ROW_H
         i = i + 1
     }
     let _ = FLOW_CAPTURE

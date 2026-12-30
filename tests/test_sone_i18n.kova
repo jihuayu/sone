@@ -1,0 +1,124 @@
+//! Sone i18n Unit Tests (`zh-CN` / `en-US` parity, locale detection, CLI flag, persistence, branding).
+package tests.test_sone_i18n
+
+import cmd.sone.main.{parse_cli_args}
+import std.text.{byte_len, contains, to_lower}
+import x.i18n.validator.{validate_catalog}
+import x.sone.i18n.messages.{
+    LANG_AUTO, LANG_EN_US, LANG_ZH_CN, all_keys, build_catalog, en_msg,
+    is_zh, parse_lang_pref, resolve_lang_pref, toggle_lang, tr,
+    tr_bus_status_text, tr_bus_tier_label, tr_count, tr_profile_name,
+    tr_transport_label, zh_msg,
+}
+import x.sone.profiles.store.{
+    SoneConfigState, builtin_profiles, decode_config_json, encode_config_json,
+    load_config_from_path, save_config_to_path,
+}
+
+@test("i18n: 100% key parity, zero missing/extra/empty/placeholder mismatch between en-US and zh-CN")
+fn test_catalog_parity_validator() -> void {
+    let cat = build_catalog()
+    let targets = [LANG_ZH_CN]
+    let report = validate_catalog(cat, LANG_EN_US, targets[0..1])
+    assert_msg(report.is_ok(), report.format_text())
+    assert_msg(report.error_count() == 0, "expected 0 validation issues")
+
+    let keys = all_keys()
+    assert_msg(keys.len() > 140, "expected rich catalog key count")
+    let mut i: i64 = 0
+    while i < keys.len() {
+        let k = keys[i]
+        let ev = en_msg(k)
+        let zv = zh_msg(k)
+        assert_msg(byte_len(ev) > 0, "empty en-US for " + k)
+        assert_msg(byte_len(zv) > 0, "empty zh-CN for " + k)
+        assert_msg(!contains(to_lower(ev), "kova"), "brand leak in en-US: " + k)
+        assert_msg(!contains(to_lower(zv), "kova"), "brand leak in zh-CN: " + k)
+        i = i + 1
+    }
+}
+
+@test("i18n: locale detection, normalization, fallback, and toggle")
+fn test_locale_resolution_and_toggle() -> void {
+    assert(parse_lang_pref("zh") == LANG_ZH_CN)
+    assert(parse_lang_pref("zh-CN") == LANG_ZH_CN)
+    assert(parse_lang_pref("zh_Hans_CN") == LANG_ZH_CN)
+    assert(parse_lang_pref("zh-TW") == LANG_ZH_CN)
+    assert(parse_lang_pref("en") == LANG_EN_US)
+    assert(parse_lang_pref("en-GB") == LANG_EN_US)
+    assert(parse_lang_pref("auto") == LANG_AUTO)
+    assert(parse_lang_pref("") == LANG_AUTO)
+
+    assert(resolve_lang_pref("auto", "zh-CN") == LANG_ZH_CN)
+    assert(resolve_lang_pref("auto", "zh_SG.UTF-8") == LANG_ZH_CN)
+    assert(resolve_lang_pref("auto", "en-US") == LANG_EN_US)
+    assert(resolve_lang_pref("auto", "ja-JP") == LANG_EN_US)
+    assert(resolve_lang_pref("auto", "") == LANG_EN_US)
+    assert(resolve_lang_pref("zh-CN", "en-US") == LANG_ZH_CN)
+    assert(resolve_lang_pref("en-US", "zh-CN") == LANG_EN_US)
+
+    assert(is_zh("zh-CN") && !is_zh("en-US"))
+    assert(toggle_lang("zh-CN") == LANG_EN_US)
+    assert(toggle_lang("en-US") == LANG_ZH_CN)
+}
+
+@test("i18n: CLI --lang flag parsing")
+fn test_cli_lang_override() -> void {
+    let a1 = ["sone", "--demo", "--lang", "zh"]
+    assert(parse_cli_args(a1[0..4]).lang == LANG_ZH_CN)
+    let a2 = ["sone", "--demo", "--lang", "en-US"]
+    assert(parse_cli_args(a2[0..4]).lang == LANG_EN_US)
+    let a3 = ["sone", "--demo", "--lang", "auto"]
+    assert(parse_cli_args(a3[0..4]).lang == LANG_AUTO)
+    let a4 = ["sone", "--demo"]
+    assert(parse_cli_args(a4[0..2]).lang == LANG_AUTO)
+}
+
+@test("i18n: config JSON persists locale preference and defaults legacy configs to auto")
+@io
+fn test_config_locale_persistence() -> void {
+    let profs = builtin_profiles()
+    let cfg = SoneConfigState {
+        active_profile_id: "dual-bt-cinema",
+        locale: LANG_ZH_CN,
+    }
+    let json = encode_config_json(cfg, profs.as_slice())
+    assert_msg(contains(json, "\"locale\":\"zh-CN\""), "json encodes locale")
+    match decode_config_json(json) {
+        Ok((c2, _)) => {
+            assert_msg(c2.locale == LANG_ZH_CN, "decoded zh-CN locale")
+        },
+        Err(e) => { assert_msg(false, e) },
+    }
+
+    // Legacy JSON without "locale" defaults cleanly to "auto"
+    match decode_config_json("{\"active_profile_id\":\"focus-call\"}") {
+        Ok((c_old, _)) => {
+            assert_msg(c_old.locale == LANG_AUTO, "legacy config defaults to auto")
+        },
+        Err(e) => { assert_msg(false, e) },
+    }
+
+    let path = "kova-out\\test_sone_i18n_config.json"
+    assert(save_config_to_path(path, cfg, profs.as_slice()))
+    let (loaded, _) = load_config_from_path(path)
+    assert(loaded.locale == LANG_ZH_CN)
+}
+
+@test("i18n: idiomatic translations and domain helpers")
+fn test_translated_helpers() -> void {
+    assert(tr(LANG_ZH_CN, "nav.studio") == "声音")
+    assert(tr(LANG_ZH_CN, "nav.sync") == "双耳机")
+    assert(tr(LANG_ZH_CN, "nav.routing") == "应用")
+    assert(tr(LANG_EN_US, "nav.studio") == "Sound")
+    assert(tr(LANG_EN_US, "nav.sync") == "Dual Audio")
+    assert(tr(LANG_EN_US, "nav.routing") == "Apps")
+    assert(tr(LANG_ZH_CN, "onb.welcome") == "欢迎使用 Sone")
+    assert(tr(LANG_ZH_CN, "onb.question") == "你希望 Sone 帮你做什么？")
+    assert(contains(tr_count(LANG_ZH_CN, "routing.active_sessions", 5), "5"))
+    assert(contains(tr_bus_tier_label(LANG_ZH_CN, 1), "Tier 1"))
+    assert(contains(tr_bus_status_text(LANG_ZH_CN, 0, false), "零驱动"))
+    assert(tr_transport_label(LANG_ZH_CN, 2) == "BT A2DP")
+    assert(tr_profile_name(LANG_ZH_CN, "dual-bt-cinema", "Dual BT Cinema") == "双蓝牙影院")
+    assert(tr(LANG_EN_US, "nonexistent.key") == "nonexistent.key")
+}

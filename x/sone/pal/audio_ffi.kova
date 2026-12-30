@@ -50,6 +50,7 @@ extern "C" fn sone_pal_tray_update(tooltip: usize, mic_muted: bool, sync_active:
 extern "C" fn sone_pal_tray_remove() -> void
 extern "C" fn sone_pal_tray_poll_action() -> i32
 
+extern "C" fn sone_pal_os_locale(out_len: usize) -> usize
 extern "C" fn sone_pal_app_data_dir(out_len: usize) -> usize
 extern "C" fn sone_pal_file_read(path: usize, out_len: usize) -> usize
 extern "C" fn sone_pal_file_write_atomic(path: usize, data: usize, n: usize) -> bool
@@ -640,6 +641,13 @@ pub fn pal_tray_remove() -> void {
 @io
 pub fn pal_tray_poll_action() -> i32 {
     return unsafe { sone_pal_tray_poll_action() }
+}
+
+@io
+pub fn pal_os_locale() -> String {
+    let mut n: [1]usize = [0]
+    let p = unsafe { sone_pal_os_locale(builtin.addr(n[0..1].as_ptr())) }
+    return take_c_string(p, n[0])
 }
 
 @io

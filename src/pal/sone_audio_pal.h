@@ -291,6 +291,7 @@ void     sone_pal_tray_update(const char *tooltip_utf8, bool mic_muted, bool syn
 void     sone_pal_tray_remove(void);
 int32_t  sone_pal_tray_poll_action(void);
 
+char    *sone_pal_os_locale(size_t *out_len);
 char    *sone_pal_app_data_dir(size_t *out_len);
 char    *sone_pal_file_read(const char *path_utf8, size_t *out_len);
 bool     sone_pal_file_write_atomic(const char *path_utf8, const char *data, size_t n);

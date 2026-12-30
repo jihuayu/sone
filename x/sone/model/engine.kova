@@ -1,22 +1,20 @@
-//! Sone L2 Authoritative `SoneEngine` + Per-Client `SoneClientSession`.
+//! Sone L2 Authoritative `SoneEngine` for Native Desktop Windows Audio Studio.
 //!
-//! Shared by Native Desktop (`sone.exe`, 0-JSON Typed Direct) and the
-//! Isomorphic B/S Phone Remote Gateway (`sone serve --port 8095`).
+//! 100% pure local acoustic engine (zero network sockets, zero listening ports).
 //! Strictly L2: zero `x.ui.*` or `x.infra.*` imports, zero nested `Vec[Vec[T]]`.
 package x.sone.model.engine
 
 import std.collections.{Vec}
 import std.fmt.{fmt_i64, fmt_u64}
 import std.text.{byte_len}
-import x.app.service.runtime.{ServiceError}
-import x.app.service.session.{
-    DevicePairing, RbacRole, ServiceSession, SessionManager,
-}
 import x.app.service.stream.{
     DeliveryClass, PatchKind, StreamEvent, TopicJournal, TopicJournalConfig,
 }
 import x.sone.bus.backend.{
     demo_bus_status, probe_from_endpoints, probe_live_bus, switch_bus_tier,
+}
+import x.sone.i18n.messages.{
+    LANG_AUTO, LANG_EN_US, parse_lang_pref, resolve_active_lang,
 }
 import x.sone.model.types.{
     BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, CHIME_MIC_SWAP,
@@ -54,32 +52,7 @@ import x.sone.sync.controller.{
 
 pub const SONE_STREAM_TOPIC: String = "sone.audio"
 
-/// Per-client isolated session bound to `SessionManager` RBAC & optional headphone slot.
-pub struct SoneClientSession {
-    pub session_id: String,
-    pub device_id: String,
-    pub principal: String,
-    pub role: RbacRole,
-    pub bound_target_slot: i64, // -1 = unrestricted (Admin/Operator), 0..3 = Listener slot
-    pub last_seq: u64,
-    pub svc_session: ServiceSession,
-}
-
-impl SoneClientSession {
-    pub fn from_service_session(svc: ServiceSession, bound_target_slot: i64) -> SoneClientSession {
-        return SoneClientSession {
-            session_id: svc.session_id,
-            device_id: svc.device_id,
-            principal: svc.principal,
-            role: svc.role,
-            bound_target_slot: bound_target_slot,
-            last_seq: 0,
-            svc_session: svc,
-        }
-    }
-}
-
-/// Authoritative Sone Studio Engine (shared by Native Desktop + Phone Remote Gateway).
+/// Authoritative Sone Studio Engine (100% pure local Windows acoustic studio).
 pub struct SoneEngine {
     pub demo_mode: bool,
     pub endpoints: Vec[AudioEndpoint],
@@ -97,15 +70,13 @@ pub struct SoneEngine {
     pub active_profile_id: String,
     pub lock_decoupled_mic: bool,
     pub global_mic_muted: bool,
-    pub remote_running: bool,
-    pub remote_port: u16,
-    pub pairing_code: String,
+    pub locale_pref: String,
+    pub lang: String,
     pub last_device_gen: u64,
     pub epoch: u64,
     pub revision: u64,
     pub status_banner: String,
     pub journal: TopicJournal,
-    pub auth_sessions: SessionManager,
     pub hot_swap: MicHotSwapState,
     pub calib: CalibState,
     pub route_rules: Vec[AppRouteRule],
@@ -471,15 +442,13 @@ impl SoneEngine {
             active_profile_id: cfg.active_profile_id,
             lock_decoupled_mic: cfg.lock_decoupled_mic,
             global_mic_muted: cfg.global_mic_muted,
-            remote_running: false,
-            remote_port: 8095,
-            pairing_code: "",
+            locale_pref: parse_lang_pref(cfg.locale),
+            lang: resolve_active_lang(cfg.locale),
             last_device_gen: pal_device_generation(),
             epoch: 1,
             revision: 1,
             status_banner: "Ready",
             journal: new_journal(),
-            auth_sessions: SessionManager.create(),
             hot_swap: MicHotSwapState.create(bus.virtual_mic_id, preferred_mic),
             calib: CalibState.create(),
             route_rules: Vec[AppRouteRule].new(),
@@ -543,15 +512,13 @@ impl SoneEngine {
             active_profile_id: "dual-bt-cinema",
             lock_decoupled_mic: true,
             global_mic_muted: false,
-            remote_running: true,
-            remote_port: 8095,
-            pairing_code: "482917",
+            locale_pref: LANG_AUTO,
+            lang: LANG_EN_US,
             last_device_gen: 1,
             epoch: 1,
             revision: 1,
             status_banner: "Dual BT Cinema active · A2DP Stereo protected",
             journal: new_journal(),
-            auth_sessions: SessionManager.create(),
             hot_swap: MicHotSwapState.create("sone-virt-mic-01", "usb-shure-mv7"),
             calib: CalibState.create(),
             route_rules: Vec[AppRouteRule].new(),
@@ -572,41 +539,13 @@ impl SoneEngine {
         return self.journal.publish(PatchKind.Replace, cls, self.revision, op_id, key, payload)
     }
 
-    pub fn create_local_session(
-        mut self,
-        device_name: String,
-        principal: String,
-        role: RbacRole,
-        now_ms: i64,
-    ) -> Result[SoneClientSession, ServiceError] {
-        let pair = self.auth_sessions.begin_pairing(device_name, role, now_ms)
-        let tokens = self.auth_sessions.confirm_pairing(pair.pairing_id, pair.code_6digit, principal, now_ms)?
-        let svc = self.auth_sessions.authenticate_access(tokens.access_token, now_ms)?
-        return Ok(SoneClientSession.from_service_session(svc, -1))
-    }
-
-    pub fn create_listener_session(
-        mut self,
-        device_name: String,
-        principal: String,
-        slot_idx: i64,
-        now_ms: i64,
-    ) -> Result[SoneClientSession, ServiceError] {
-        let pair = self.auth_sessions.begin_pairing(device_name, RbacRole.Viewer, now_ms)
-        let tokens = self.auth_sessions.confirm_pairing(pair.pairing_id, pair.code_6digit, principal, now_ms)?
-        let svc = self.auth_sessions.authenticate_access(tokens.access_token, now_ms)?
-        return Ok(SoneClientSession.from_service_session(svc, slot_idx))
-    }
-
-    pub fn begin_phone_pairing(
-        mut self,
-        device_name: String,
-        role: RbacRole,
-        now_ms: i64,
-    ) -> DevicePairing {
-        let p = self.auth_sessions.begin_pairing(device_name, role, now_ms)
-        self.pairing_code = p.code_6digit
-        return p
+    @io
+    pub fn set_lang_pref(mut self, pref: String) -> String {
+        let p = parse_lang_pref(pref)
+        self.locale_pref = p
+        self.lang = resolve_active_lang(p)
+        let _ = self.publish_delta("lang-" + fmt_u64(self.revision), "locale", self.lang, true)
+        return self.lang
     }
 
     /// Refreshes live endpoints & sessions only when `pal_device_generation()` changes (0% idle polling).
@@ -1070,6 +1009,7 @@ impl SoneEngine {
             sync_target_a_delay_ms: d_a,
             sync_target_b_delay_ms: d_b,
             global_mic_muted: self.global_mic_muted,
+            locale: self.locale_pref,
         }
     }
 
@@ -1098,5 +1038,7 @@ impl SoneEngine {
         }
         self.global_mic_muted = cfg.global_mic_muted
         self.mic_cfg.soft_muted = cfg.global_mic_muted
+        self.locale_pref = parse_lang_pref(cfg.locale)
+        self.lang = resolve_active_lang(cfg.locale)
     }
 }

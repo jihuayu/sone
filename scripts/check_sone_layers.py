@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # L0-L3 must NEVER depend on UI or graphics infra.
 FORBIDDEN_IN_L0_L3_PREFIXES = ("x.ui", "x.sone.ui", "x.infra")
-ALLOWED_SDK_IN_L1_L3_PREFIXES = ("x.app.service", "x.app.plugin", "x.app.scope")
+ALLOWED_SDK_IN_L1_L3_PREFIXES = ("x.app.service", "x.app.plugin", "x.app.scope", "x.i18n")
 ALLOWED_COMMON_PREFIXES = ("std", "x.pal.sys", "builtin")
 
 # Kova 0.5.0 compiler guard: package suffix `transfer` triggers [E0152].
@@ -19,7 +19,7 @@ FORBIDDEN_PACKAGE_SUFFIXES = ("transfer",)
 def classify_file_layer(rel_posix: str) -> int | None:
     if rel_posix.startswith("x/sone/pal/") or rel_posix == "x/sone/model/types.kova":
         return 0
-    if rel_posix.startswith("x/sone/bus/"):
+    if rel_posix.startswith("x/sone/bus/") or rel_posix.startswith("x/sone/i18n/"):
         return 1
     if rel_posix.startswith((
         "x/sone/model/",
@@ -38,7 +38,7 @@ def classify_file_layer(rel_posix: str) -> int | None:
 def import_target_layer(imp: str) -> int | None:
     if imp == "x.sone.model.types" or imp == "x.sone.pal" or imp.startswith("x.sone.pal."):
         return 0
-    if imp == "x.sone.bus" or imp.startswith("x.sone.bus."):
+    if imp == "x.sone.bus" or imp.startswith("x.sone.bus.") or imp == "x.sone.i18n" or imp.startswith("x.sone.i18n."):
         return 1
     if any(
         imp == p or imp.startswith(p + ".")
@@ -192,8 +192,8 @@ def check_branding(violations: list[str]) -> int:
             if re.search(r"\bkova\b", line, flags=re.I):
                 violations.append(f"[BRAND_LEAK] README.md:{lineno}: user-facing README must use 'Sone' branding only")
 
-    # Check string literals in UI, CLI, and B/S HTML shell for 'Kova' brand leakage
-    for base in (ROOT / "x" / "sone" / "ui", ROOT / "cmd" / "sone", ROOT / "x" / "sone" / "service"):
+    # Check string literals in UI, CLI, i18n, and B/S HTML shell for 'Kova' brand leakage
+    for base in (ROOT / "x" / "sone" / "ui", ROOT / "x" / "sone" / "i18n", ROOT / "cmd" / "sone", ROOT / "x" / "sone" / "service"):
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*.kova")):
