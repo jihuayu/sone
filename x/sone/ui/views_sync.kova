@@ -1,11 +1,12 @@
-//! Sone L4 View 2 — Dual Audio (Compact Braun × TE Phase-Lock Console).
+//! Sone L4 View 2 — Dual Audio (Bright Airy Light Fluent Dual-BT Sync).
 //!
-//! Fits cleanly inside 840×580 with zero dead space:
-//!   - Header: `Dual Bluetooth sync` + calm subtitle + warm-amber switch
-//!   - Signature Phase Alignment Strip (`68px`): twin-wave visualizer + 3 presets + click CTA
-//!   - Two compact side-by-side headphone cards (`4px` brushed-titanium volume + `4px` warm-amber
-//!     delay ruler with micro-ticks underneath + `-5` / `+5` nudge buttons)
-//!   - Quiet 1-line status bar (`Linked · ASRC clock locked` + `Reset offsets`)
+//! Fits cleanly inside `720×580`:
+//!   - Top White Card (`r=16`, soft shadow): header + Fluent switch + delicate converging
+//!     twin-wave phase bar (cool slate + `#2563EB`) + 3 soft preset chips + calibrate button.
+//!   - 2 Side-by-Side White Headphone Cards (`r=16`, soft shadow): real Bézier headphone /
+//!     earbud icons, mute icon, `3px` level strip, `6px` Fluent volume & delay sliders,
+//!     and soft `-5` / `+5` pill buttons.
+//!   - Quiet bottom white summary pill: `● 主音量已联动 · ASRC 时钟已锁定` + `重置偏移`.
 package x.sone.ui.views_sync
 
 import std.fmt.{fmt_i64}
@@ -13,22 +14,21 @@ import std.text.{byte_len}
 import x.sone.i18n.messages.{tr}
 import x.sone.model.engine.{SoneEngine}
 import x.sone.model.types.{SyncOutputTarget}
+import x.sone.ui.icons.{paint_icon_earbuds, paint_icon_headphones, paint_icon_speaker}
 import x.sone.ui.layout.{CONTENT_GAP, SoneLayout, rect_contains}
 import x.sone.ui.motion.{SoneMotion}
 import x.sone.ui.theme.{
-    CARD_RADIUS, SoneTheme, dbfs_to_norm01, paint_clean_switch,
-    paint_delay_ruler_slider, paint_hairline_slider,
+    CARD_RADIUS, SWITCH_H, SWITCH_W, SoneTheme, dbfs_to_norm01,
+    paint_delay_ruler_slider, paint_fluent_slider, paint_fluent_switch,
     paint_stereo_dbfs_meter, paint_studio_card, paint_twin_sine_oscilloscope,
 }
 import x.ui.{SurfaceRect}
 import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
 import x.ui.paint.{Paint, Painter, RRect}
 import x.ui.shadcn.components.{bounds, label_width, paint_label}
-import x.ui.shadcn.theme.{alpha_tint}
 
-pub const HEADER_H: f32 = 46.0
-pub const PHASE_STRIP_H: f32 = 68.0
-pub const STATUS_BAR_H: f32 = 40.0
+pub const TOP_CARD_H: f32 = 126.0
+pub const STATUS_BAR_H: f32 = 42.0
 
 pub struct SyncHit {
     pub kind: String = "",
@@ -55,8 +55,8 @@ fn clip_text(mut p: Painter, x: f32, cy: f32, w: f32, text: String, size: f32, c
 }
 
 fn compute_card_h(lay: SoneLayout) -> f32 {
-    let avail = lay.content_rect.h - 4.0 - HEADER_H - 12.0 - PHASE_STRIP_H - CONTENT_GAP - CONTENT_GAP - STATUS_BAR_H
-    return max_f32(256.0, min_f32(304.0, avail))
+    let avail = lay.content_rect.h - 2.0 - TOP_CARD_H - CONTENT_GAP - CONTENT_GAP - STATUS_BAR_H
+    return max_f32(252.0, min_f32(310.0, avail))
 }
 
 pub fn paint_sync_view(
@@ -71,25 +71,13 @@ pub fn paint_sync_view(
     dpi: f32,
 ) -> void {
     let c = lay.content_rect
-    let mut y = c.y + 4.0
+    let mut y = c.y + 2.0
 
-    // 1) Calm Header + warm-amber switch
-    paint_label(mut p, c.x, y + 14.0, tr(lang, "sync.header_title"), 16.5, t.primary_text, true)
-    paint_label(mut p, c.x, y + 34.0, tr(lang, "sync.header_sub"), 11.5, t.meta_text, false)
+    // 1) Top Elevated White Card: Header + Switch + Twin-Wave Phase Bar + Presets + Calibrate
+    paint_top_sync_card(mut p, t, bounds(c.x, y, c.w, TOP_CARD_H), engine, motion, lang, dpi)
+    y = y + TOP_CARD_H + CONTENT_GAP
 
-    let sw_lbl = tr(lang, if engine.sync_running { "sync.toggle_on" } else { "sync.toggle_off" })
-    let sw_w: f32 = 34.0
-    let sw_r = bounds(c.x + c.w - sw_w, y + 13.0, sw_w, 18.0)
-    paint_label(mut p, sw_r.x - 10.0 - label_width(sw_lbl, 12.0, engine.sync_running), y + 22.0, sw_lbl, 12.0, if engine.sync_running { t.primary_text } else { t.icon_text }, engine.sync_running)
-    paint_clean_switch(mut p, t, sw_r, engine.sync_running, dpi)
-
-    y = y + HEADER_H + 12.0
-
-    // 2) Signature Phase Alignment Strip (68px tall)
-    paint_phase_strip(mut p, t, bounds(c.x, y, c.w, PHASE_STRIP_H), engine, motion, hover_kind, lang, dpi)
-    y = y + PHASE_STRIP_H + CONTENT_GAP
-
-    // 3) Two compact side-by-side Headphone Cards
+    // 2) Two Crisp Side-by-Side Headphone Cards
     let card_w = (c.w - CONTENT_GAP) * 0.5
     let card_h = compute_card_h(lay)
 
@@ -116,43 +104,58 @@ pub fn paint_sync_view(
 
     y = y + card_h + CONTENT_GAP
 
-    // 4) Bottom calm 1-line status bar
+    // 3) Quiet Bottom Summary Pill
     let bar_r = bounds(c.x, y, c.w, STATUS_BAR_H)
-    paint_studio_card(mut p, t, bar_r, 10.0, false, dpi)
+    paint_studio_card(mut p, t, bar_r, 12.0, false, dpi)
     let bcy = bar_r.y + bar_r.h * 0.5
-    p.draw_circle(bar_r.x + 16.0, bcy, 3.0, Paint.fill(if engine.sync_running { t.accent_bt } else { t.meta_text }))
-    let st_txt = tr(lang, "sync.linked_status") + "  ·  " + tr(lang, if engine.sync_running { "sync.clock_locked" } else { "sync.asrc_off" })
-    paint_label(mut p, bar_r.x + 28.0, bcy, st_txt, 11.5, t.icon_text, false)
+    let dot_col: u32 = if engine.sync_running { 0x10b981ff } else { t.meta_text }
+    p.draw_circle(bar_r.x + 18.0, bcy, 3.2, Paint.fill(dot_col))
+    let st_txt = if engine.sync_running {
+        tr(lang, "sync.linked_bus_status")
+    } else {
+        tr(lang, "sync.linked_status") + " · " + tr(lang, "sync.asrc_off")
+    }
+    paint_label(mut p, bar_r.x + 30.0, bcy, st_txt, 11.5, t.icon_text, false)
     let rst = tr(lang, "sync.reset_offsets")
-    paint_label(mut p, bar_r.x + bar_r.w - 18.0 - label_width(rst, 11.5, false), bcy, rst, 11.5, t.meta_text, false)
+    paint_label(mut p, bar_r.x + bar_r.w - 18.0 - label_width(rst, 11.5, true), bcy, rst, 11.5, t.accent_bt, true)
 }
 
-fn paint_phase_strip(
+fn paint_top_sync_card(
     mut p: Painter,
     t: SoneTheme,
     r: SurfaceRect,
     engine: SoneEngine,
     motion: SoneMotion,
-    hover_kind: String,
     lang: String,
     dpi: f32,
 ) -> void {
-    let _ = hover_kind
     paint_studio_card(mut p, t, r, CARD_RADIUS, false, dpi)
-    let x = r.x + 18.0
-    let iw = r.w - 36.0
-    let cy = r.y + r.h * 0.5
+    let x = r.x + 20.0
+    let iw = r.w - 40.0
 
-    // Right: primary calibrate button
+    // Header row
+    paint_label(mut p, x, r.y + 27.0, tr(lang, "sync.header_title"), 15.5, t.primary_text, true)
+    paint_label(mut p, x, r.y + 46.0, tr(lang, "sync.header_sub"), 11.5, t.meta_text, false)
+
+    let sw_lbl = tr(lang, if engine.sync_running { "sync.toggle_on" } else { "sync.toggle_off" })
+    let sw_r = bounds(r.x + r.w - 20.0 - SWITCH_W, r.y + 22.0, SWITCH_W, SWITCH_H)
+    paint_label(
+        mut p, sw_r.x - 10.0 - label_width(sw_lbl, 11.5, engine.sync_running), r.y + 33.0,
+        sw_lbl, 11.5, if engine.sync_running { t.primary_text } else { t.icon_text }, engine.sync_running,
+    )
+    paint_fluent_switch(mut p, t, sw_r, engine.sync_running, dpi)
+
+    // Phase alignment strip inside bottom half of card
+    let row_y = r.y + 88.0
     let btxt = tr(lang, if engine.calib_running { "sync.calib_btn_stop" } else { "sync.calib_btn_play" })
-    let bw = max_f32(114.0, label_width(btxt, 11.5, true) + 26.0)
-    let btn_r = bounds(x + iw - bw, cy - 15.0, bw, 30.0)
-    let btn_bg = if engine.calib_running { t.accent_bt } else { t.active_fill }
-    let btn_fg = if engine.calib_running { t.primary_btn_fg } else { t.primary_text }
-    p.draw_rrect(RRect.uniform(btn_r, 7.0), Paint.fill(btn_bg))
-    paint_label(mut p, btn_r.x + (bw - label_width(btxt, 11.5, true)) * 0.5, cy, btxt, 11.5, btn_fg, true)
+    let bw = max_f32(118.0, label_width(btxt, 11.5, true) + 26.0)
+    let btn_r = bounds(x + iw - bw, row_y - 16.0, bw, 32.0)
+    let btn_bg = if engine.calib_running { t.accent_bt } else { t.accent_soft }
+    let btn_fg = if engine.calib_running { t.primary_btn_fg } else { t.accent_bt }
+    p.draw_rrect(RRect.uniform(btn_r, 9.0), Paint.fill(btn_bg))
+    paint_label(mut p, btn_r.x + (bw - label_width(btxt, 11.5, true)) * 0.5, row_y, btxt, 11.5, btn_fg, true)
 
-    // Preset chips (0 ms · +38 ms · +65 ms)
+    // 3 soft preset chips (`0 ms`, `+38 ms`, `+65 ms`)
     let da: f32 = if engine.sync_targets.len() >= 1 { engine.sync_targets[0].delay_ms } else { 0.0 }
     let db: f32 = if engine.sync_targets.len() >= 2 { engine.sync_targets[1].delay_ms } else { 0.0 }
     let presets: [3]String = ["0 ms", "+38 ms", "+65 ms"]
@@ -161,23 +164,30 @@ fn paint_phase_strip(
         da > 35.0 && da < 41.0 && db > 9.0 && db < 15.0,
         da > 62.0 && da < 68.0 && db < 1.0,
     ]
-    let pw: f32 = 54.0
-    let pgap: f32 = 4.0
-    let presets_x = btn_r.x - 14.0 - (pw * 3.0 + pgap * 2.0)
+    let pw: f32 = 56.0
+    let pgap: f32 = 6.0
+    let presets_x = btn_r.x - 12.0 - (pw * 3.0 + pgap * 2.0)
     let mut pi: i64 = 0
     while pi < 3 {
-        let pr = bounds(presets_x + builtin.lossy_to[f32](pi) * (pw + pgap), cy - 13.0, pw, 26.0)
-        p.draw_rrect(RRect.uniform(pr, 6.0), Paint.fill(if p_active[pi] { alpha_tint(t.accent_bt, 34) } else { t.hover_fill }))
+        let pr = bounds(presets_x + builtin.lossy_to[f32](pi) * (pw + pgap), row_y - 14.0, pw, 28.0)
+        let p_bg: u32 = if p_active[pi] {
+            t.accent_bt
+        } else {
+            if t.is_dark { t.tile_bg } else { 0xf1f5f9ff }
+        }
+        p.draw_rrect(RRect.uniform(pr, 8.0), Paint.fill(p_bg))
         let lw = label_width(presets[pi], 11.0, p_active[pi])
-        paint_label(mut p, pr.x + (pw - lw) * 0.5, cy, presets[pi], 11.0, if p_active[pi] { t.accent_bt } else { t.icon_text }, p_active[pi])
+        paint_label(mut p, pr.x + (pw - lw) * 0.5, row_y, presets[pi], 11.0, if p_active[pi] { 0xffffffff } else { t.icon_text }, p_active[pi])
         pi = pi + 1
     }
 
-    // Left: twin-wave phase visualizer (titanium wave A + warm amber wave B)
-    let osc_w = max_f32(100.0, presets_x - 22.0 - x)
+    // Translucent twin-wave phase bar (cool slate + `#2563EB`)
+    let osc_w = max_f32(100.0, presets_x - 18.0 - x)
     let diff = da - db
     let locked = engine.sync_running && (diff < 30.0 && diff > -30.0)
-    paint_twin_sine_oscilloscope(mut p, t, bounds(x, cy - 18.0, osc_w, 36.0), diff * 0.045, motion.calib_phase * 6.28318 + 0.5, locked)
+    let osc_bg = bounds(x, row_y - 20.0, osc_w, 40.0)
+    p.draw_rrect(RRect.uniform(osc_bg, 10.0), Paint.fill(t.tile_bg))
+    paint_twin_sine_oscilloscope(mut p, t, bounds(x + 10.0, row_y - 17.0, osc_w - 20.0, 34.0), diff * 0.045, motion.calib_phase * 6.28318 + 0.5, locked)
 }
 
 fn paint_headphone_card(
@@ -198,49 +208,53 @@ fn paint_headphone_card(
     let x = r.x + pad
     let iw = r.w - pad * 2.0
 
-    // Role dot + title + quiet mute toggle
-    p.draw_circle(x + 3.0, r.y + 22.0, 3.0, Paint.fill(if tgt.muted { t.accent_mute } else { t.accent_bt }))
-    paint_label(mut p, x + 13.0, r.y + 22.0, role_title, 11.5, t.meta_text, false)
-
-    let mt = tr(lang, if tgt.muted { "sync.muted" } else { "sync.mute" })
-    let mute_w = max_f32(48.0, label_width(mt, 11.0, tgt.muted) + 18.0)
-    let mute_r = bounds(r.x + r.w - pad - mute_w, r.y + 11.0, mute_w, 22.0)
-    if tgt.muted {
-        p.draw_rrect(RRect.uniform(mute_r, 6.0), Paint.fill(alpha_tint(t.accent_mute, 34)))
+    // Soft blue icon chip + role label + device name + quiet mute icon button
+    let chip_r = bounds(x, r.y + 18.0, 38.0, 38.0)
+    p.draw_rrect(RRect.uniform(chip_r, 11.0), Paint.fill(if tgt.muted { t.mute_soft } else { t.accent_soft }))
+    let ic_col = if tgt.muted { t.accent_mute } else { t.accent_bt }
+    if is_ref {
+        paint_icon_headphones(mut p, chip_r.x + 9.0, chip_r.y + 9.0, 20.0, ic_col)
+    } else {
+        paint_icon_earbuds(mut p, chip_r.x + 9.0, chip_r.y + 9.0, 20.0, ic_col)
     }
-    paint_label(mut p, mute_r.x + (mute_w - label_width(mt, 11.0, tgt.muted)) * 0.5, mute_r.y + 11.0, mt, 11.0, if tgt.muted { t.accent_mute } else { t.icon_text }, tgt.muted)
 
-    // Hero headphone name + 2px thin live level strip
-    clip_text(mut p, x, r.y + 52.0, iw, tgt.label, 16.0, t.primary_text, true)
-    paint_label(mut p, x, r.y + 72.0, tr(lang, "studio.bt_connected"), 11.0, t.meta_text, false)
-    paint_stereo_dbfs_meter(mut p, t, bounds(x, r.y + 88.0, iw, 2.0), lvl, lvl, tgt.muted, dpi)
+    let mute_r = bounds(r.x + r.w - pad - 30.0, r.y + 22.0, 30.0, 30.0)
+    p.draw_rrect(RRect.uniform(mute_r, 9.0), Paint.fill(if tgt.muted { t.mute_soft } else { t.tile_bg }))
+    paint_icon_speaker(mut p, mute_r.x + 7.0, mute_r.y + 7.0, 16.0, if tgt.muted { t.accent_mute } else { t.icon_text }, tgt.muted)
 
-    // Volume: precision 4px brushed-titanium hairline slider
-    let vy = r.y + 118.0
-    paint_label(mut p, x, vy, tr(lang, "sync.output_volume"), 11.5, t.icon_text, false)
+    let tx = chip_r.x + chip_r.w + 12.0
+    let tw = max_f32(80.0, mute_r.x - 10.0 - tx)
+    paint_label(mut p, tx, r.y + 26.0, role_title, 11.0, t.meta_text, false)
+    clip_text(mut p, tx, r.y + 46.0, tw, tgt.label, 14.5, t.primary_text, true)
+
+    // Subtle 3px live level strip
+    paint_stereo_dbfs_meter(mut p, t, bounds(x, r.y + 74.0, iw, 3.0), lvl, lvl, tgt.muted, dpi)
+
+    // Output Volume (`6px` Fluent slider)
+    let vy = r.y + 110.0
+    paint_label(mut p, x, vy, tr(lang, "sync.output_volume"), 11.8, t.icon_text, false)
     let vtxt = if tgt.muted { "0%" } else { fmt_pct(tgt.gain_scalar) }
-    paint_label(mut p, x + iw - label_width(vtxt, 12.5, true), vy, vtxt, 12.5, if tgt.muted { t.accent_mute } else { t.primary_text }, true)
-    paint_hairline_slider(
-        mut p, t, bounds(x, vy + 12.0, iw, 18.0),
+    paint_label(mut p, x + iw - label_width(vtxt, 13.5, true), vy, vtxt, 13.5, if tgt.muted { t.accent_mute } else { t.primary_text }, true)
+    paint_fluent_slider(
+        mut p, t, bounds(x, vy + 14.0, iw, 20.0),
         if tgt.muted { 0.0 } else { clamp01_f32(tgt.gain_scalar / 1.5) },
-        t.slider_fill, t.knob_dot, tgt.muted,
+        t.accent_bt, tgt.muted,
         hover_kind == "sync_vol" && hover_idx == tgt.slot_idx, false, dpi,
     )
 
-    // Delay offset: precision 4px warm-amber hairline ruler with micro-ticks + compact -5 / +5 buttons
+    // Delay Alignment (`6px` Fluent slider + delicate ticks)
     let dy = r.y + 178.0
-    paint_label(mut p, x, dy, tr(lang, "sync.delay_short"), 11.5, t.icon_text, false)
+    paint_label(mut p, x, dy, tr(lang, "sync.delay_short"), 11.8, t.icon_text, false)
     let dtxt = fmt_ms(tgt.delay_ms)
-    paint_label(mut p, x + iw - label_width(dtxt, 12.5, true), dy, dtxt, 12.5, t.accent_bt, true)
-
+    paint_label(mut p, x + iw - label_width(dtxt, 13.5, true), dy, dtxt, 13.5, t.accent_bt, true)
     paint_delay_ruler_slider(
-        mut p, t, bounds(x, dy + 12.0, iw, 18.0),
+        mut p, t, bounds(x, dy + 14.0, iw, 20.0),
         clamp01_f32(tgt.delay_ms / 400.0),
         hover_kind == "sync_delay" && hover_idx == tgt.slot_idx, dpi,
     )
 
-    // Compact bottom row inside card: subtle status meta + bare -5 / +5 nudge controls
-    let foot_y = r.y + r.h - 24.0
+    // Bottom status meta + soft `-5` / `+5` pill buttons
+    let foot_y = r.y + r.h - 28.0
     let sub_lbl = if tgt.asrc_enabled {
         tr(lang, "sync.clock_locked")
     } else if is_ref {
@@ -248,99 +262,96 @@ fn paint_headphone_card(
     } else {
         tr(lang, "sync.asrc_off")
     }
-    paint_label(mut p, x, foot_y, sub_lbl, 10.5, t.meta_text, false)
+    let asrc_dot: u32 = if tgt.asrc_enabled { 0x10b981ff } else { t.meta_text }
+    p.draw_circle(x + 4.0, foot_y, 2.8, Paint.fill(asrc_dot))
+    paint_label(mut p, x + 13.0, foot_y, sub_lbl, 11.0, t.meta_text, false)
 
-    let nudge_w: f32 = 34.0
-    let plus_r = bounds(x + iw - nudge_w, foot_y - 12.0, nudge_w, 24.0)
-    let minus_r = bounds(plus_r.x - 6.0 - nudge_w, foot_y - 12.0, nudge_w, 24.0)
-    p.draw_rrect(RRect.uniform(minus_r, 6.0), Paint.fill(t.hover_fill))
+    let nudge_w: f32 = 38.0
+    let plus_r = bounds(x + iw - nudge_w, foot_y - 13.0, nudge_w, 26.0)
+    let minus_r = bounds(plus_r.x - 6.0 - nudge_w, foot_y - 13.0, nudge_w, 26.0)
+    let pill_bg: u32 = if t.is_dark { t.tile_bg } else { 0xf1f5f9ff }
+    p.draw_rrect(RRect.uniform(minus_r, 8.0), Paint.fill(pill_bg))
     paint_label(mut p, minus_r.x + (nudge_w - label_width("-5", 11.0, true)) * 0.5, foot_y, "-5", 11.0, t.icon_text, true)
-    p.draw_rrect(RRect.uniform(plus_r, 6.0), Paint.fill(t.hover_fill))
+    p.draw_rrect(RRect.uniform(plus_r, 8.0), Paint.fill(pill_bg))
     paint_label(mut p, plus_r.x + (nudge_w - label_width("+5", 11.0, true)) * 0.5, foot_y, "+5", 11.0, t.icon_text, true)
 }
 
 pub fn hit_test_sync_view(lay: SoneLayout, engine: SoneEngine, lang: String, mx: f32, my: f32) -> SyncHit {
     let c = lay.content_rect
-    let y0 = c.y + 4.0
+    let y0 = c.y + 2.0
 
-    // Header toggle switch
-    if rect_contains(bounds(c.x + c.w - 120.0, y0 + 6.0, 120.0, 32.0), mx, my) {
-        return SyncHit { kind: "sync_toggle" }
-    }
-
-    // Phase alignment strip
-    let py = y0 + HEADER_H + 12.0
-    let strip_r = bounds(c.x, py, c.w, PHASE_STRIP_H)
-    if rect_contains(strip_r, mx, my) {
-        let x = strip_r.x + 18.0
-        let iw = strip_r.w - 36.0
-        let cy = strip_r.y + strip_r.h * 0.5
+    // Top card controls
+    let top_r = bounds(c.x, y0, c.w, TOP_CARD_H)
+    if rect_contains(top_r, mx, my) {
+        if rect_contains(bounds(top_r.x + top_r.w - 136.0, top_r.y + 12.0, 120.0, 38.0), mx, my) {
+            return SyncHit { kind: "sync_toggle" }
+        }
+        let x = top_r.x + 20.0
+        let iw = top_r.w - 40.0
+        let row_y = top_r.y + 88.0
         let btxt = tr(lang, if engine.calib_running { "sync.calib_btn_stop" } else { "sync.calib_btn_play" })
-        let bw = max_f32(114.0, label_width(btxt, 11.5, true) + 26.0)
-        let btn_r = bounds(x + iw - bw, cy - 15.0, bw, 30.0)
+        let bw = max_f32(118.0, label_width(btxt, 11.5, true) + 26.0)
+        let btn_r = bounds(x + iw - bw, row_y - 16.0, bw, 32.0)
         if rect_contains(btn_r, mx, my) {
             return SyncHit { kind: "calib_toggle" }
         }
-        let pw: f32 = 54.0
-        let pgap: f32 = 4.0
-        let presets_x = btn_r.x - 14.0 - (pw * 3.0 + pgap * 2.0)
+        let pw: f32 = 56.0
+        let pgap: f32 = 6.0
+        let presets_x = btn_r.x - 12.0 - (pw * 3.0 + pgap * 2.0)
         let mut pi: i64 = 0
         while pi < 3 {
-            if rect_contains(bounds(presets_x + builtin.lossy_to[f32](pi) * (pw + pgap), cy - 13.0, pw, 26.0), mx, my) {
+            if rect_contains(bounds(presets_x + builtin.lossy_to[f32](pi) * (pw + pgap), row_y - 14.0, pw, 28.0), mx, my) {
                 return SyncHit { kind: "sync_preset", slot_idx: pi }
             }
             pi = pi + 1
         }
     }
 
-    // Headphone cards A & B
-    let y_cards = py + PHASE_STRIP_H + CONTENT_GAP
+    // Side-by-side Headphone Cards
+    let y_cards = y0 + TOP_CARD_H + CONTENT_GAP
     let card_w = (c.w - CONTENT_GAP) * 0.5
     let card_h = compute_card_h(lay)
-    let h0 = hit_headphone_card(bounds(c.x, y_cards, card_w, card_h), 0, engine, lang, mx, my)
+    let h0 = hit_headphone_card(bounds(c.x, y_cards, card_w, card_h), 0, mx, my)
     if h0.kind != "" { return h0 }
-    let h1 = hit_headphone_card(bounds(c.x + card_w + CONTENT_GAP, y_cards, card_w, card_h), 1, engine, lang, mx, my)
+    let h1 = hit_headphone_card(bounds(c.x + card_w + CONTENT_GAP, y_cards, card_w, card_h), 1, mx, my)
     if h1.kind != "" { return h1 }
 
-    // Bottom status bar reset link
+    // Bottom status pill reset link
     let bar_y = y_cards + card_h + CONTENT_GAP
     let rst = tr(lang, "sync.reset_offsets")
-    let rst_w = label_width(rst, 11.5, false) + 24.0
+    let rst_w = label_width(rst, 11.5, true) + 28.0
     if rect_contains(bounds(c.x + c.w - rst_w - 8.0, bar_y, rst_w, STATUS_BAR_H), mx, my) {
         return SyncHit { kind: "sync_reset" }
     }
     return SyncHit {}
 }
 
-fn hit_headphone_card(r: SurfaceRect, slot_idx: i64, engine: SoneEngine, lang: String, mx: f32, my: f32) -> SyncHit {
+fn hit_headphone_card(r: SurfaceRect, slot_idx: i64, mx: f32, my: f32) -> SyncHit {
     if !rect_contains(r, mx, my) { return SyncHit {} }
     let pad: f32 = 20.0
     let x = r.x + pad
     let iw = r.w - pad * 2.0
 
-    let muted = slot_idx < engine.sync_targets.len() && engine.sync_targets[slot_idx].muted
-    let mt = tr(lang, if muted { "sync.muted" } else { "sync.mute" })
-    let mute_w = max_f32(48.0, label_width(mt, 11.0, muted) + 18.0)
-    if rect_contains(bounds(r.x + r.w - pad - mute_w, r.y + 8.0, mute_w, 28.0), mx, my) {
+    if rect_contains(bounds(r.x + r.w - pad - 34.0, r.y + 18.0, 38.0, 38.0), mx, my) {
         return SyncHit { kind: "sync_mute", slot_idx: slot_idx }
     }
 
-    let vy = r.y + 118.0
-    if rect_contains(bounds(x, vy + 8.0, iw, 26.0), mx, my) {
+    let vy = r.y + 110.0
+    if rect_contains(bounds(x, vy + 10.0, iw, 28.0), mx, my) {
         let ratio = clamp01_f32((mx - x) / max_f32(1.0, iw))
         return SyncHit { kind: "sync_vol", slot_idx: slot_idx, value: ratio * 1.5 }
     }
 
     let dy = r.y + 178.0
-    if rect_contains(bounds(x, dy + 8.0, iw, 28.0), mx, my) {
+    if rect_contains(bounds(x, dy + 10.0, iw, 30.0), mx, my) {
         let ratio = clamp01_f32((mx - x) / max_f32(1.0, iw))
         return SyncHit { kind: "sync_delay", slot_idx: slot_idx, value: ratio * 400.0 }
     }
 
-    let foot_y = r.y + r.h - 24.0
-    let nudge_w: f32 = 34.0
-    let plus_r = bounds(x + iw - nudge_w, foot_y - 12.0, nudge_w, 24.0)
-    let minus_r = bounds(plus_r.x - 6.0 - nudge_w, foot_y - 12.0, nudge_w, 24.0)
+    let foot_y = r.y + r.h - 28.0
+    let nudge_w: f32 = 38.0
+    let plus_r = bounds(x + iw - nudge_w, foot_y - 13.0, nudge_w, 26.0)
+    let minus_r = bounds(plus_r.x - 6.0 - nudge_w, foot_y - 13.0, nudge_w, 26.0)
     if rect_contains(minus_r, mx, my) {
         return SyncHit { kind: "nudge", slot_idx: slot_idx, value: -5.0 }
     }

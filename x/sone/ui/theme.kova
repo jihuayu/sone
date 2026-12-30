@@ -1,28 +1,36 @@
-//! Sone L4 Warm Titanium & Smoked Obsidian Theme (Braun Atelier × TE × Linear).
+//! Sone L4 Airy Light Frosted Glass Theme (Apple Control Center × Windows 11 Fluent × Craft).
 //!
 //! Palette discipline:
-//!   - Dark default: `#101114` rail, `#141519` stage, `#1B1D22` surface (hover `#22252C`)
-//!   - 3-tier luminance: `#ECEEF2` primary, `#8E93A2` icons/secondary, `#5B606E` meta
-//!   - Precision `4px` brushed-titanium hairline sliders (`#CFD4DF`) with `14px` machined knobs
-//!   - ONE restrained signature accent: warm studio amber (`#E2A857`) for active pinpoints,
-//!     primary CTAs, active switches, and live phase-lock trace
-//!   - Muted rose (`#DC6B74`) strictly for muted states — zero neon rainbow clutter
+//!   - Default Light Mode: `#F3F5F8` alabaster-mist canvas, `#FFFFFF` elevated cards with
+//!     multi-layer real `draw_shadow`, `#E8ECF2` segmented control track, `#F7F8FB` tiles
+//!     (selected `#EFF6FF` + `#3B82F6` ring).
+//!   - Clean Neutral Dark Mode: `#0E1015` canvas, `#171920` cards, `#1E212B` recessed,
+//!     `#3B82F6` accent — zero muddy brown/amber anywhere.
+//!   - Single Clean Accent: Crisp Apple/Fluent Blue `#2563EB` (Light) / `#3B82F6` (Dark).
+//!   - Muted State: Crisp Apple Coral-Red `#EF4444` (Light) / `#F87171` (Dark) strictly when muted.
 package x.sone.ui.theme
 
+import x.sone.ui.icons.{paint_icon_check}
 import x.ui.{SurfaceRect}
 import x.ui.kit.visual_craft.{snap_hairline_width, snap_rect_px}
 import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
-import x.ui.paint.{Brush, GradientStop, GradientStopList, Paint, Painter, PathBuilder, PathFillRule, RRect, StrokeCap}
+import x.ui.paint.{
+    BoxShadow, Brush, GradientStop, GradientStopList, Paint, Painter, PathBuilder,
+    PathFillRule, RRect, StrokeCap,
+}
 import x.ui.shadcn.components.{bounds}
 import x.ui.shadcn.craft.{concentric_radius, lum_glass_rim}
 import x.ui.shadcn.theme.{ShadcnTheme, alpha_tint}
 
-pub const CARD_RADIUS: f32 = 12.0
-pub const PANEL_RADIUS: f32 = 14.0
-pub const CONTROL_INSET: f32 = 6.0
+pub const CARD_RADIUS: f32 = 16.0
+pub const PANEL_RADIUS: f32 = 16.0
+pub const CONTROL_INSET: f32 = 5.0
+pub const TILE_RADIUS: f32 = 11.0
 pub const PILL_RADIUS: f32 = 999.0
-pub const SLIDER_TRACK_H: f32 = 4.0
-pub const SLIDER_KNOB_D: f32 = 14.0
+pub const SLIDER_TRACK_H: f32 = 6.0
+pub const SLIDER_KNOB_D: f32 = 18.0
+pub const SWITCH_W: f32 = 40.0
+pub const SWITCH_H: f32 = 22.0
 
 pub struct SoneTheme {
     pub base: ShadcnTheme,
@@ -31,6 +39,11 @@ pub struct SoneTheme {
     pub canvas_bg: u32,
     pub card_bg: u32,
     pub card_bg_elevated: u32,
+    pub seg_track_bg: u32,
+    pub tile_bg: u32,
+    pub tile_hover_bg: u32,
+    pub tile_sel_bg: u32,
+    pub tile_sel_ring: u32,
     pub hairline: u32,
     pub hairline_top: u32,
     pub track_bg: u32,
@@ -42,10 +55,15 @@ pub struct SoneTheme {
     pub hover_fill: u32,
     pub accent_live: u32,
     pub accent_bt: u32,
+    pub accent_bt_hover: u32,
+    pub accent_soft: u32,
+    pub accent_track: u32,
     pub accent_warn: u32,
     pub accent_mute: u32,
+    pub mute_soft: u32,
     pub slider_fill: u32,
     pub meter_fill: u32,
+    pub switch_off_bg: u32,
     pub knob_bg: u32,
     pub knob_dot: u32,
     pub primary_btn_fg: u32,
@@ -55,89 +73,110 @@ impl SoneTheme {
     pub fn from_dark(is_dark: bool) -> SoneTheme {
         let mut base = ShadcnTheme.from_dark(is_dark)
         if is_dark {
-            base.sidebar = 0x101114ff
-            base.background = 0x141519ff
-            base.card = 0x1b1d22ff
-            base.popover = 0x16181df5
-            base.muted = 0x22252cff
-            base.accent = 0x22252cff
-            base.foreground = 0xeceef2ff
-            base.muted_fg = 0x979cabff
-            base.subtle_fg = 0x6c7180ff
-            base.border = 0xffffff0d
-            base.border_subtle = 0xffffff08
-            base.input_border = 0xffffff12
-            base.success = 0xe2a857ff
-            base.info = 0xe2a857ff
-            base.warning = 0xe2a857ff
-            base.danger = 0xdc6b74ff
+            base.sidebar = 0x12141bff
+            base.background = 0x0e1015ff
+            base.card = 0x171920ff
+            base.popover = 0x14171ff2
+            base.muted = 0x1e212bff
+            base.accent = 0x262a36ff
+            base.foreground = 0xf8fafcff
+            base.muted_fg = 0x94a3b8ff
+            base.subtle_fg = 0x64748bff
+            base.border = 0xffffff14
+            base.border_subtle = 0xffffff0d
+            base.input_border = 0xffffff18
+            base.success = 0x3b82f6ff
+            base.info = 0x3b82f6ff
+            base.warning = 0x3b82f6ff
+            base.danger = 0xf87171ff
             return SoneTheme {
                 base: base,
                 is_dark: true,
-                sidebar_bg: 0x101114ff,
-                canvas_bg: 0x141519ff,
-                card_bg: 0x1b1d22ff,
-                card_bg_elevated: 0x22252cff,
-                hairline: 0xffffff0b,
-                hairline_top: 0xffffff10,
-                track_bg: 0x2a2d36ff,
-                tick_color: 0x3a3f4cff,
-                primary_text: 0xeceef2ff,
-                icon_text: 0x979cabff,
-                meta_text: 0x6c7180ff,
-                active_fill: 0x22252cff,
-                hover_fill: 0xffffff0a,
-                accent_live: 0xe2a857ff,
-                accent_bt: 0xe2a857ff,
-                accent_warn: 0xe2a857ff,
-                accent_mute: 0xdc6b74ff,
-                slider_fill: 0xcfd4dfff,
-                meter_fill: 0xa2a8b6ff,
-                knob_bg: 0xeceef2ff,
-                knob_dot: 0x141519ff,
-                primary_btn_fg: 0x101114ff,
+                sidebar_bg: 0x12141bff,
+                canvas_bg: 0x0e1015ff,
+                card_bg: 0x171920ff,
+                card_bg_elevated: 0x1e212bff,
+                seg_track_bg: 0x1e212bff,
+                tile_bg: 0x1e212bff,
+                tile_hover_bg: 0x262a36ff,
+                tile_sel_bg: 0x162440ff,
+                tile_sel_ring: 0x3b82f6ff,
+                hairline: 0xffffff12,
+                hairline_top: 0xffffff1c,
+                track_bg: 0x2a2f3dff,
+                tick_color: 0x3b4254ff,
+                primary_text: 0xf8fafcff,
+                icon_text: 0x94a3b8ff,
+                meta_text: 0x64748bff,
+                active_fill: 0x162440ff,
+                hover_fill: 0xffffff0d,
+                accent_live: 0x3b82f6ff,
+                accent_bt: 0x3b82f6ff,
+                accent_bt_hover: 0x2563ebff,
+                accent_soft: 0x172542ff,
+                accent_track: 0x1e2e4eff,
+                accent_warn: 0x3b82f6ff,
+                accent_mute: 0xf87171ff,
+                mute_soft: 0x2c161aff,
+                slider_fill: 0x3b82f6ff,
+                meter_fill: 0x60a5faff,
+                switch_off_bg: 0x334155ff,
+                knob_bg: 0xffffffff,
+                knob_dot: 0x3b82f6ff,
+                primary_btn_fg: 0xffffffff,
             }
         }
-        base.sidebar = 0xecece9ff
-        base.background = 0xf4f4f2ff
+        // Crisp Airy Light Mode (DEFAULT — Apple Control Center × Craft × Win11 Fluent Mica)
+        base.sidebar = 0xf6f8fbff
+        base.background = 0xf3f5f8ff
         base.card = 0xffffffff
-        base.popover = 0xfafaf8f8
-        base.muted = 0xeeeeeaff
-        base.accent = 0xe5e5e0ff
-        base.foreground = 0x1c1e24ff
-        base.muted_fg = 0x5c606cff
-        base.subtle_fg = 0x8c909cff
-        base.border = 0x0000000e
-        base.border_subtle = 0x00000008
-        base.input_border = 0x00000014
-        base.success = 0xc9822bff
-        base.info = 0xc9822bff
-        base.warning = 0xc9822bff
-        base.danger = 0xc44d56ff
+        base.popover = 0xf6f8fbf5
+        base.muted = 0xe8ecf2ff
+        base.accent = 0xeff2f7ff
+        base.foreground = 0x0f172aff
+        base.muted_fg = 0x475569ff
+        base.subtle_fg = 0x94a3b8ff
+        base.border = 0x0f172a0d
+        base.border_subtle = 0x0f172a08
+        base.input_border = 0x0f172a14
+        base.success = 0x2563ebff
+        base.info = 0x2563ebff
+        base.warning = 0x2563ebff
+        base.danger = 0xef4444ff
         return SoneTheme {
             base: base,
             is_dark: false,
-            sidebar_bg: 0xecece9ff,
-            canvas_bg: 0xf4f4f2ff,
+            sidebar_bg: 0xf6f8fbff,
+            canvas_bg: 0xf3f5f8ff,
             card_bg: 0xffffffff,
-            card_bg_elevated: 0xf5f5f2ff,
-            hairline: 0x0000000b,
-            hairline_top: 0xffffffff,
-            track_bg: 0xdcdcd6ff,
-            tick_color: 0xcbcac2ff,
-            primary_text: 0x1c1e24ff,
-            icon_text: 0x5c606cff,
-            meta_text: 0x8c909cff,
-            active_fill: 0xefefeaff,
-            hover_fill: 0x00000007,
-            accent_live: 0xc9822bff,
-            accent_bt: 0xc9822bff,
-            accent_warn: 0xc9822bff,
-            accent_mute: 0xc44d56ff,
-            slider_fill: 0x26282eff,
-            meter_fill: 0x626672ff,
+            card_bg_elevated: 0xf7f8fbff,
+            seg_track_bg: 0xe8ecf2ff,
+            tile_bg: 0xf7f8fbff,
+            tile_hover_bg: 0xeff2f7ff,
+            tile_sel_bg: 0xeff6ffff,
+            tile_sel_ring: 0x3b82f6ff,
+            hairline: 0x0f172a0d,
+            hairline_top: 0xffffffeb,
+            track_bg: 0xe2e8f0ff,
+            tick_color: 0xcbd5e1ff,
+            primary_text: 0x0f172aff,
+            icon_text: 0x475569ff,
+            meta_text: 0x94a3b8ff,
+            active_fill: 0xeff6ffff,
+            hover_fill: 0x0f172a08,
+            accent_live: 0x2563ebff,
+            accent_bt: 0x2563ebff,
+            accent_bt_hover: 0x1d4ed8ff,
+            accent_soft: 0xeff6ffff,
+            accent_track: 0xdbeafeff,
+            accent_warn: 0x2563ebff,
+            accent_mute: 0xef4444ff,
+            mute_soft: 0xfef2f2ff,
+            slider_fill: 0x2563ebff,
+            meter_fill: 0x3b82f6ff,
+            switch_off_bg: 0xcbd5e1ff,
             knob_bg: 0xffffffff,
-            knob_dot: 0x26282eff,
+            knob_dot: 0x2563ebff,
             primary_btn_fg: 0xffffffff,
         }
     }
@@ -161,7 +200,7 @@ pub fn dbfs_to_norm01(dbfs: f32) -> f32 {
     return clamp01_f32((dbfs + 60.0) / 60.0)
 }
 
-/// Elevated acoustic surface with subtle 1px top specular highlight and zero gray border (C106).
+/// Elevated airy surface card with REAL multi-layer `draw_shadow` and ultra-faint 1px rim (C106).
 pub fn paint_studio_card(
     mut p: Painter,
     t: SoneTheme,
@@ -176,14 +215,33 @@ pub fn paint_studio_card(
     let shape = RRect.uniform(r, rad).normalized()
     let px = snap_hairline_width(0.0, dpi)
 
-    let fill_col = if elevated { t.card_bg_elevated } else { t.card_bg }
-    p.draw_rrect(shape, Paint.fill(fill_col))
-    if !t.is_dark {
-        p.draw_rrect(shape, Paint.stroke_inside(t.hairline, px))
+    // Multi-layer soft ambient + contact shadows
+    if t.is_dark {
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 8.0, blur_radius: 24.0, spread_radius: -2.0,
+            rgba8: 0x00000052,
+        })
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 2.0, blur_radius: 8.0, spread_radius: 0.0,
+            rgba8: 0x00000038,
+        })
+    } else {
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 8.0, blur_radius: 24.0, spread_radius: -2.0,
+            rgba8: 0x0f172a0f,
+        })
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 2.0, blur_radius: 10.0, spread_radius: 0.0,
+            rgba8: 0x0f172a0d,
+        })
     }
 
-    // Subtle top specular highlight rgba(255,255,255,0.06)
-    let pad = max_f32(10.0, rad * 1.2)
+    let fill_col = if elevated { t.card_bg_elevated } else { t.card_bg }
+    p.draw_rrect(shape, Paint.fill(fill_col))
+    p.draw_rrect(shape, Paint.stroke_inside(t.hairline, px))
+
+    // Subtle top specular highlight along the upper edge
+    let pad = max_f32(12.0, rad * 1.4)
     if r.w > pad * 2.0 {
         let sx = r.x + pad * 0.5
         let sw = r.w - pad
@@ -198,6 +256,110 @@ pub fn paint_studio_card(
                 stops: GradientStopList.from_slice(stops[0..3]),
             },
         })
+    }
+}
+
+/// Lighter inner tile card (used inside frosted tray flyout or nested groups).
+pub fn paint_inner_tile_card(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    radius: f32,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let rad = max_f32(2.0, min_f32(radius, min_f32(r.w, r.h) * 0.5))
+    let shape = RRect.uniform(r, rad).normalized()
+    let px = snap_hairline_width(0.0, dpi)
+
+    if t.is_dark {
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 2.0, blur_radius: 10.0, spread_radius: 0.0,
+            rgba8: 0x00000038,
+        })
+    } else {
+        p.draw_shadow(shape, BoxShadow {
+            offset_x: 0.0, offset_y: 2.0, blur_radius: 8.0, spread_radius: 0.0,
+            rgba8: 0x0f172a0b,
+        })
+    }
+    p.draw_rrect(shape, Paint.fill(t.card_bg))
+    p.draw_rrect(shape, Paint.stroke_inside(t.hairline, px))
+}
+
+/// Tactile Apple Control Center / Win11 Quick Settings device tile.
+pub fn paint_device_tile(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    selected: bool,
+    hovered: bool,
+    radius: f32,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let rad = max_f32(4.0, min_f32(radius, min_f32(r.w, r.h) * 0.5))
+    let shape = RRect.uniform(r, rad).normalized()
+    let bg = if selected {
+        t.tile_sel_bg
+    } else if hovered {
+        t.tile_hover_bg
+    } else {
+        t.tile_bg
+    }
+    p.draw_rrect(shape, Paint.fill(bg))
+    if selected {
+        p.draw_rrect(shape, Paint.stroke_inside(t.tile_sel_ring, 1.5))
+    } else {
+        let rim: u32 = if t.is_dark { 0xffffff0b } else { 0x0f172a0a }
+        p.draw_rrect(shape, Paint.stroke_inside(rim, snap_hairline_width(0.0, dpi)))
+    }
+}
+
+/// Apple-style soft rounded checkmark badge inside active device tile.
+pub fn paint_selected_check(mut p: Painter, t: SoneTheme, cx: f32, cy: f32) -> void {
+    p.draw_circle(cx, cy, 8.5, Paint.fill(t.accent_bt))
+    paint_icon_check(mut p, cx - 5.0, cy - 5.0, 10.0, 0xffffffff)
+}
+
+/// Centered Apple Segmented Control Pill (`r=10` outer track, concentric `r=7` active white pill with shadow).
+pub fn paint_segmented_control(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    active_idx: i64,
+    hover_idx: i64,
+    labels: []String,
+    dpi: f32,
+) -> void {
+    let n = labels.len()
+    if n <= 0 { return }
+    let r = snap_rect_px(rect, dpi)
+    let outer_r: f32 = 10.0
+    let inset: f32 = 3.0
+    let inner_r = concentric_radius(outer_r, inset)
+    p.draw_rrect(RRect.uniform(r, outer_r), Paint.fill(t.seg_track_bg))
+    let rim: u32 = if t.is_dark { 0xffffff0d } else { 0x0f172a09 }
+    p.draw_rrect(RRect.uniform(r, outer_r), Paint.stroke_inside(rim, snap_hairline_width(0.0, dpi)))
+
+    let seg_w = (r.w - inset * 2.0) / builtin.lossy_to[f32](n)
+    let seg_h = r.h - inset * 2.0
+    let mut i: i64 = 0
+    while i < n {
+        let sr = snap_rect_px(bounds(r.x + inset + builtin.lossy_to[f32](i) * seg_w, r.y + inset, seg_w, seg_h), dpi)
+        if i == active_idx {
+            let pill = RRect.uniform(sr, inner_r)
+            p.draw_shadow(pill, BoxShadow {
+                offset_x: 0.0, offset_y: 1.5, blur_radius: 5.0, spread_radius: 0.0,
+                rgba8: if t.is_dark { 0x0000004a } else { 0x0f172a1c },
+            })
+            p.draw_rrect(pill, Paint.fill(if t.is_dark { 0x2d3343ff } else { 0xffffffff }))
+        } else if i == hover_idx {
+            p.draw_rrect(RRect.uniform(sr, inner_r), Paint.fill(if t.is_dark { 0xffffff0a } else { 0x0f172a08 }))
+        }
+        i = i + 1
     }
 }
 
@@ -217,7 +379,7 @@ pub fn paint_concentric_pill(
     if r.w <= 0.0 || r.h <= 0.0 { return }
     let rad = concentric_radius(outer_r, inset)
     let fill = if active {
-        if accent != 0 { alpha_tint(accent, if t.is_dark { 36 } else { 26 }) } else { t.active_fill }
+        if accent != 0 { alpha_tint(accent, if t.is_dark { 38 } else { 24 }) } else { t.active_fill }
     } else if hovered {
         t.hover_fill
     } else {
@@ -242,7 +404,81 @@ pub fn paint_signal_dot_pill(
     let _ = t
 }
 
-/// Precision Braun/TE hairline slider: 4px capsule track + brushed titanium fill + 14px machined knob.
+/// Authentic Apple / Win11 Fluent Slider:
+///   - 6px smooth capsule track (`#E2E8F0` Light / `#2A2F3D` Dark)
+///   - 6px active fill (`#2563EB` or `#EF4444` when muted)
+///   - 18px pure-white circular thumb (`#FFFFFF`) with REAL `draw_shadow` elevation
+///   - ZERO black dot inside the thumb!
+pub fn paint_fluent_slider(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    ratio01: f32,
+    fill_color: u32,
+    muted: bool,
+    hovered: bool,
+    draw_ticks: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    if r.w <= 20.0 || r.h <= 6.0 { return }
+    let val = clamp01_f32(ratio01)
+    let track_h: f32 = SLIDER_TRACK_H
+    let cy = r.y + r.h * 0.5
+    let ty = cy - track_h * 0.5
+    let rad = track_h * 0.5
+
+    // Optional delicate micro-ticks underneath delay alignment slider
+    if draw_ticks {
+        let ticks: i64 = 16
+        let tick_y = ty + track_h + 6.0
+        let inset_x: f32 = SLIDER_KNOB_D * 0.5
+        let span = max_f32(10.0, r.w - inset_x * 2.0)
+        let mut i: i64 = 0
+        while i <= ticks {
+            let tx = r.x + inset_x + span * (builtin.lossy_to[f32](i) / builtin.lossy_to[f32](ticks))
+            let major = (i % 4) == 0
+            let th: f32 = if major { 4.5 } else { 2.5 }
+            let tc = if major { alpha_tint(t.meta_text, if t.is_dark { 180 } else { 195 }) } else { t.tick_color }
+            p.draw_rect(bounds(tx - 0.5, tick_y, 1.0, th), Paint.fill(tc))
+            i = i + 1
+        }
+    }
+
+    // 1) 6px smooth capsule track
+    p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, ty, r.w, track_h), dpi), rad), Paint.fill(t.track_bg))
+
+    // 2) 6px active fill up to thumb center
+    let thumb_r: f32 = if hovered { 9.5 } else { SLIDER_KNOB_D * 0.5 }
+    let travel = max_f32(1.0, r.w - SLIDER_KNOB_D)
+    let cx = r.x + SLIDER_KNOB_D * 0.5 + travel * val
+    if val > 0.004 {
+        let active_col = if muted { t.accent_mute } else { fill_color }
+        let fw = max_f32(track_h, cx - r.x)
+        p.draw_rrect(
+            RRect.uniform(snap_rect_px(bounds(r.x, ty, min_f32(r.w, fw), track_h), dpi), rad),
+            Paint.fill(active_col),
+        )
+    }
+
+    // 3) Hover focus ring halo
+    if hovered {
+        let ring_col = if muted { alpha_tint(t.accent_mute, 36) } else { alpha_tint(fill_color, 36) }
+        p.draw_circle(cx, cy, thumb_r + 3.5, Paint.fill(ring_col))
+    }
+
+    // 4) 18px pure-white circular thumb with REAL `draw_shadow` elevation + subtle rim (NO black dot!)
+    let thumb_rr = RRect.uniform(bounds(cx - thumb_r, cy - thumb_r, thumb_r * 2.0, thumb_r * 2.0), thumb_r)
+    p.draw_shadow(thumb_rr, BoxShadow {
+        offset_x: 0.0, offset_y: 1.5, blur_radius: 5.0, spread_radius: 0.0,
+        rgba8: if t.is_dark { 0x00000066 } else { 0x0f172a38 },
+    })
+    p.draw_circle(cx, cy, thumb_r, Paint.fill(t.knob_bg))
+    let rim_col: u32 = if t.is_dark { 0x00000038 } else { 0x0f172a1a }
+    p.draw_circle(cx, cy, thumb_r, Paint.stroke_inside(rim_col, snap_hairline_width(0.0, dpi)))
+}
+
+/// Compatibility alias routing to `paint_fluent_slider` (ignores legacy `dot_color`).
 pub fn paint_hairline_slider(
     mut p: Painter,
     t: SoneTheme,
@@ -255,63 +491,11 @@ pub fn paint_hairline_slider(
     draw_ticks: bool,
     dpi: f32,
 ) -> void {
-    let r = snap_rect_px(rect, dpi)
-    if r.w <= 16.0 || r.h <= 4.0 { return }
-    let val = clamp01_f32(ratio01)
-    let track_h: f32 = SLIDER_TRACK_H
-    let cy = r.y + r.h * 0.5
-    let ty = cy - track_h * 0.5
-    let rad = track_h * 0.5
-
-    // 1) Whisper-thin micro-ticks underneath delay ruler
-    if draw_ticks {
-        let ticks: i64 = 20
-        let tick_y = ty + track_h + 4.5
-        let inset_x: f32 = SLIDER_KNOB_D * 0.5
-        let span = max_f32(10.0, r.w - inset_x * 2.0)
-        let mut i: i64 = 0
-        while i <= ticks {
-            let tx = r.x + inset_x + span * (builtin.lossy_to[f32](i) / builtin.lossy_to[f32](ticks))
-            let major = (i % 5) == 0
-            let th: f32 = if major { 5.0 } else { 3.0 }
-            let tc = if major { alpha_tint(t.icon_text, if t.is_dark { 165 } else { 150 }) } else { t.tick_color }
-            p.draw_rect(bounds(tx - 0.5, tick_y, 1.0, th), Paint.fill(tc))
-            i = i + 1
-        }
-    }
-
-    // 2) 4px rounded capsule track
-    p.draw_rrect(RRect.uniform(snap_rect_px(bounds(r.x, ty, r.w, track_h), dpi), rad), Paint.fill(t.track_bg))
-
-    // 3) 4px active fill up to knob center
-    let thumb_r: f32 = if hovered { 7.5 } else { SLIDER_KNOB_D * 0.5 }
-    let travel = max_f32(1.0, r.w - SLIDER_KNOB_D)
-    let cx = r.x + SLIDER_KNOB_D * 0.5 + travel * val
-    if val > 0.004 {
-        let active_col = if muted { alpha_tint(t.meta_text, 105) } else { fill_color }
-        let fw = max_f32(track_h, cx - r.x)
-        p.draw_rrect(
-            RRect.uniform(snap_rect_px(bounds(r.x, ty, min_f32(r.w, fw), track_h), dpi), rad),
-            Paint.fill(active_col),
-        )
-    }
-
-    // 4) Machined 14px circular knob with subtle shadow halo + 4px center dot
-    if hovered && !muted {
-        p.draw_circle(cx, cy, thumb_r + 3.5, Paint.fill(alpha_tint(fill_color, 34)))
-    }
-    let halo_col: u32 = if t.is_dark { 0x00000060 } else { 0x00000024 }
-    p.draw_circle(cx, cy + 1.2, thumb_r + 1.2, Paint.fill(halo_col))
-    let knob_col: u32 = if muted { (if t.is_dark { 0x6f7482ff } else { 0xc4c6ccff }) } else { t.knob_bg }
-    p.draw_circle(cx, cy, thumb_r, Paint.fill(knob_col))
-    let rim_col: u32 = if t.is_dark { 0x00000048 } else { 0x00000028 }
-    p.draw_circle(cx, cy, thumb_r, Paint.stroke_inside(rim_col, snap_hairline_width(0.0, dpi)))
-    if !muted {
-        p.draw_circle(cx, cy, 2.0, Paint.fill(dot_color))
-    }
+    let _ = dot_color
+    paint_fluent_slider(mut p, t, rect, ratio01, fill_color, muted, hovered, draw_ticks, dpi)
 }
 
-/// Primary brushed-titanium 4px hairline slider (volume / gain).
+/// Primary Apple/Fluent blue volume slider.
 pub fn paint_apple_slider(
     mut p: Painter,
     t: SoneTheme,
@@ -321,10 +505,10 @@ pub fn paint_apple_slider(
     hovered: bool,
     dpi: f32,
 ) -> void {
-    paint_hairline_slider(mut p, t, rect, ratio01, t.slider_fill, t.knob_dot, muted, hovered, false, dpi)
+    paint_fluent_slider(mut p, t, rect, ratio01, t.slider_fill, muted, hovered, false, dpi)
 }
 
-/// Precision delay ruler slider: 4px warm-amber hairline track + micro-ticks underneath.
+/// Delay alignment slider with delicate ticks underneath.
 pub fn paint_delay_ruler_slider(
     mut p: Painter,
     t: SoneTheme,
@@ -333,10 +517,10 @@ pub fn paint_delay_ruler_slider(
     hovered: bool,
     dpi: f32,
 ) -> void {
-    paint_hairline_slider(mut p, t, rect, ratio01, t.accent_bt, t.accent_bt, false, hovered, true, dpi)
+    paint_fluent_slider(mut p, t, rect, ratio01, t.accent_bt, false, hovered, true, dpi)
 }
 
-/// Slim capsule slider (secondary DSP controls) — unified precision 4px hairline.
+/// Secondary DSP capsule slider.
 pub fn paint_capsule_slider(
     mut p: Painter,
     t: SoneTheme,
@@ -347,10 +531,44 @@ pub fn paint_capsule_slider(
     hovered: bool,
     dpi: f32,
 ) -> void {
-    paint_hairline_slider(mut p, t, rect, ratio01, accent, t.knob_dot, muted, hovered, false, dpi)
+    paint_fluent_slider(mut p, t, rect, ratio01, accent, muted, hovered, false, dpi)
 }
 
-/// Whisper-thin 2px monochrome live level strip.
+/// Authentic Apple / Win11 Fluent Toggle Switch (`40×22px`, `r=11`, shadowed `18px` pure-white thumb).
+pub fn paint_fluent_switch(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    on: bool,
+    dpi: f32,
+) -> void {
+    let r = snap_rect_px(rect, dpi)
+    let rad = r.h * 0.5
+    p.draw_rrect(RRect.uniform(r, rad), Paint.fill(if on { t.accent_bt } else { t.switch_off_bg }))
+    let inset: f32 = 2.0
+    let thumb_d = max_f32(8.0, r.h - inset * 2.0)
+    let thumb_r = thumb_d * 0.5
+    let cx = if on { r.x + r.w - inset - thumb_r } else { r.x + inset + thumb_r }
+    let cy = r.y + rad
+    let thumb_rr = RRect.uniform(bounds(cx - thumb_r, cy - thumb_r, thumb_d, thumb_d), thumb_r)
+    p.draw_shadow(thumb_rr, BoxShadow {
+        offset_x: 0.0, offset_y: 1.0, blur_radius: 4.0, spread_radius: 0.0,
+        rgba8: if t.is_dark { 0x0000005c } else { 0x0f172a33 },
+    })
+    p.draw_circle(cx, cy, thumb_r, Paint.fill(0xffffffff))
+}
+
+pub fn paint_clean_switch(
+    mut p: Painter,
+    t: SoneTheme,
+    rect: SurfaceRect,
+    on: bool,
+    dpi: f32,
+) -> void {
+    paint_fluent_switch(mut p, t, rect, on, dpi)
+}
+
+/// Clean `3px` smooth capsule live audio level strip (`#DBEAFE` track + `#3B82F6` smooth fill).
 pub fn paint_stereo_dbfs_meter(
     mut p: Painter,
     t: SoneTheme,
@@ -363,33 +581,32 @@ pub fn paint_stereo_dbfs_meter(
     let r = snap_rect_px(rect, dpi)
     if r.w <= 4.0 || r.h <= 1.0 { return }
     let lv = clamp01_f32((peak_l + peak_r) * 0.5)
-    let bar_h = min_f32(3.0, max_f32(2.0, r.h))
+    let bar_h = min_f32(3.0, max_f32(2.5, r.h))
     let by = r.y + (r.h - bar_h) * 0.5
     let br = snap_rect_px(bounds(r.x, by, r.w, bar_h), dpi)
-    let bg_col: u32 = if t.is_dark { 0x22252dff } else { 0xe5e5dfff }
-    p.draw_rrect(RRect.uniform(br, bar_h * 0.5), Paint.fill(bg_col))
+    p.draw_rrect(RRect.uniform(br, bar_h * 0.5), Paint.fill(t.accent_track))
     if !muted && lv > 0.01 {
         let wl = max_f32(bar_h, r.w * lv)
         p.draw_rrect(
             RRect.uniform(snap_rect_px(bounds(r.x, by, min_f32(r.w, wl), bar_h), dpi), bar_h * 0.5),
-            Paint.fill(alpha_tint(t.meter_fill, if t.is_dark { 195 } else { 170 })),
+            Paint.fill(t.meter_fill),
         )
     }
 }
 
-/// Pure vector 4-bar Sone acoustic glyph (brushed titanium + single warm studio-amber bar).
+/// Crisp minimal Sone logo (3 rounded blue/slate sound bars).
 pub fn paint_sone_logo(mut p: Painter, t: SoneTheme, x: f32, cy: f32, size: f32, dpi: f32) -> void {
     let s = max_f32(12.0, size)
-    let bar_w = max_f32(1.8, s * 0.14)
-    let gap = s * 0.12
-    let h_vals: [4]f32 = [s * 0.38, s * 0.88, s * 0.60, s * 0.32]
-    let total_w = bar_w * 4.0 + gap * 3.0
+    let bar_w = max_f32(2.4, s * 0.19)
+    let gap = s * 0.13
+    let h_vals: [3]f32 = [s * 0.46, s * 0.88, s * 0.62]
+    let total_w = bar_w * 3.0 + gap * 2.0
     let start_x = x + (s - total_w) * 0.5
     let mut i: i64 = 0
-    while i < 4 {
+    while i < 3 {
         let bh = h_vals[i]
         let bx = start_x + builtin.lossy_to[f32](i) * (bar_w + gap)
-        let col = if i == 1 { t.accent_bt } else { t.primary_text }
+        let col = if i == 1 { t.accent_bt } else { alpha_tint(t.accent_bt, if t.is_dark { 170 } else { 145 }) }
         p.draw_rrect(
             RRect.uniform(snap_rect_px(bounds(bx, cy - bh * 0.5, bar_w, bh), dpi), bar_w * 0.5),
             Paint.fill(col),
@@ -417,8 +634,7 @@ pub fn paint_milled_slider(
     tick_count: i64,
     dpi: f32,
 ) -> void {
-    let _ = tick_count
-    paint_hairline_slider(mut p, t, rect, ratio01, accent, t.knob_dot, muted, hovered, tick_count > 0, dpi)
+    paint_fluent_slider(mut p, t, rect, ratio01, accent, muted, hovered, tick_count > 0, dpi)
 }
 
 pub fn paint_vu_meter_peak_hold(
@@ -453,7 +669,7 @@ pub fn paint_fiber_conduit(
     b.move_to(x0, y0)
     b.cubic_to(x0 + dx, y0, x1 - dx, y1, x1, y1)
     let path = b.build(PathFillRule.NonZero) catch { return }
-    let mut core = Paint.stroke_center(alpha_tint(color, if active { 190 } else { 70 }), 1.4)
+    let mut core = Paint.stroke_center(alpha_tint(color, if active { 195 } else { 80 }), 1.4)
     core.stroke_cap = StrokeCap.Round
     p.draw_path(path, core)
     if active {
@@ -467,7 +683,7 @@ pub fn paint_fiber_conduit(
     }
 }
 
-/// Signature twin-wave phase visualizer (brushed titanium wave A + warm amber wave B).
+/// Smooth translucent twin-wave phase bar (cool slate + `#2563EB` blue converging smoothly).
 pub fn paint_twin_sine_oscilloscope(
     mut p: Painter,
     t: SoneTheme,
@@ -480,12 +696,12 @@ pub fn paint_twin_sine_oscilloscope(
     if r.w <= 20.0 || r.h <= 10.0 { return }
     let cy = r.y + r.h * 0.5
     let amp = r.h * 0.36
-    let axis_col: u32 = if t.is_dark { 0xffffff0e } else { 0x0000000e }
+    let axis_col: u32 = if t.is_dark { 0xffffff14 } else { 0x0f172a12 }
     p.draw_rect(bounds(r.x, cy - 0.5, r.w, 1.0), Paint.fill(axis_col))
 
     let steps: i64 = 56
-    let col_a = alpha_tint(t.slider_fill, if t.is_dark { 225 } else { 200 })
-    let col_b = if locked { t.accent_bt } else { alpha_tint(t.accent_bt, 165) }
+    let col_a: u32 = if t.is_dark { 0x94a3b8cc } else { 0x94a3b8e0 }
+    let col_b = if locked { t.accent_bt } else { alpha_tint(t.accent_bt, 185) }
 
     let mut ba = PathBuilder.create() catch { return }
     let mut i: i64 = 0
@@ -498,7 +714,9 @@ pub fn paint_twin_sine_oscilloscope(
         i = i + 1
     }
     let pa = ba.build(PathFillRule.NonZero) catch { return }
-    p.draw_path(pa, Paint.stroke_center(col_a, 1.5))
+    let mut sa = Paint.stroke_center(col_a, 1.7)
+    sa.stroke_cap = StrokeCap.Round
+    p.draw_path(pa, sa)
 
     let mut bb = PathBuilder.create() catch { return }
     let mut j: i64 = 0
@@ -511,31 +729,12 @@ pub fn paint_twin_sine_oscilloscope(
         j = j + 1
     }
     let pb = bb.build(PathFillRule.NonZero) catch { return }
-    p.draw_path(pb, Paint.stroke_center(col_b, 1.4))
+    let mut sb = Paint.stroke_center(col_b, 1.8)
+    sb.stroke_cap = StrokeCap.Round
+    p.draw_path(pb, sb)
 }
 
-/// Restrained studio toggle switch (warm studio amber when ON, dark obsidian knob).
-pub fn paint_clean_switch(
-    mut p: Painter,
-    t: SoneTheme,
-    rect: SurfaceRect,
-    on: bool,
-    dpi: f32,
-) -> void {
-    let r = snap_rect_px(rect, dpi)
-    let rad = r.h * 0.5
-    p.draw_rrect(RRect.uniform(r, rad), Paint.fill(if on { t.accent_bt } else { t.track_bg }))
-    let thumb_r = max_f32(3.5, rad - 2.5)
-    let cx = if on { r.x + r.w - rad } else { r.x + rad }
-    let thumb_col: u32 = if on {
-        if t.is_dark { 0x101114ff } else { 0xffffffff }
-    } else {
-        if t.is_dark { 0x8e93a2ff } else { 0xffffffff }
-    }
-    p.draw_circle(cx, r.y + rad, thumb_r, Paint.fill(thumb_col))
-}
-
-/// Delicate symmetric 16px-tall voice-ribbon (brushed-titanium 2px micro-bars).
+/// Delicate 12-bar soft-rounded `#93C5FD` / `#2563EB` mic voice bars.
 pub fn paint_mirror_waveform_ribbon(
     mut p: Painter,
     t: SoneTheme,
@@ -549,24 +748,26 @@ pub fn paint_mirror_waveform_ribbon(
     let r = snap_rect_px(rect, dpi)
     if r.w <= 12.0 || r.h <= 6.0 { return }
     let cy = r.y + r.h * 0.5
-    let bars: i64 = 16
+    let bars: i64 = 12
     let stride = r.w / builtin.lossy_to[f32](bars)
-    let bw: f32 = 2.0
+    let bw: f32 = 2.4
     let mut i: i64 = 0
     while i < bars {
         let u = builtin.lossy_to[f32](i) / builtin.lossy_to[f32](bars - 1)
         let env = (u * 3.14159265).sin()
-        let osc_s: f32 = (u * 13.0 + phase).sin()
+        let osc_s: f32 = (u * 11.5 + phase).sin()
         let osc_abs: f32 = if osc_s < 0.0 { 0.0 - osc_s } else { osc_s }
-        let amp: f32 = if muted { 0.14 } else { env * (0.28 + 0.72 * osc_abs) }
-        let bh = max_f32(2.0, amp * r.h)
+        let amp: f32 = if muted { 0.16 } else { env * (0.30 + 0.70 * osc_abs) }
+        let bh = max_f32(2.5, amp * r.h)
         let bx = r.x + builtin.lossy_to[f32](i) * stride + (stride - bw) * 0.5
         let col = if muted {
-            alpha_tint(t.meta_text, 90)
+            alpha_tint(t.meta_text, 100)
+        } else if env > 0.65 {
+            t.accent_bt
         } else {
-            alpha_tint(t.slider_fill, builtin.lossy_to[u8](95.0 + env * 135.0))
+            if t.is_dark { 0x60a5faff } else { 0x93c5fdff }
         }
-        p.draw_rrect(RRect.uniform(snap_rect_px(bounds(bx, cy - bh * 0.5, bw, bh), dpi), 1.0), Paint.fill(col))
+        p.draw_rrect(RRect.uniform(snap_rect_px(bounds(bx, cy - bh * 0.5, bw, bh), dpi), 1.2), Paint.fill(col))
         i = i + 1
     }
 }

@@ -1,31 +1,32 @@
-//! Sone L4 View 3 — Apps (Compact SoundSource-Grade Per-App Mixer).
+//! Sone L4 View 3 — Apps (Win11 Fluent / EarTrumpet Volume Mixer Perfection).
 //!
-//! Fits cleanly inside 840×580 with zero borders and pure whitespace separation:
-//!   - 5 crisp flush rows (`Chrome`, `Discord`, `Spotify`, `Zoom`, `OBS Studio`)
-//!   - Monochrome icon + name | clean target dropdown | 160px 4px hairline slider + % + mute dot
-//!   - Quiet single-line bottom virtual audio bus status bar
+//! Single airy `#FFFFFF` elevated card (`r=16`, soft `draw_shadow`) housing 5 spacious rows
+//! (`Chrome`, `Discord`, `Spotify`, `Zoom`, `OBS Studio`) separated by crisp whitespace:
+//!   - Rounded `34×34` soft-tinted monogram chip + App name
+//!   - Soft `#F3F5F8` target dropdown (`Sone 虚拟扬声器 ▾`, `r=8`, zero harsh border)
+//!   - `170px` wide `6px` Fluent slider (`#2563EB` + shadowed pure-white thumb) + tabular `%`
+//!   - Crisp vector speaker mute icon button!
 package x.sone.ui.views_routing
 
 import std.fmt.{fmt_i64}
-import std.text.{byte_len}
+import std.text.{byte_at, byte_len}
 import x.sone.i18n.messages.{tr, tr_count}
 import x.sone.model.engine.{SoneEngine}
 import x.sone.model.types.{
     BUS_TIER0_LOOPBACK, BUS_TIER1_SIGNED_CABLE, BUS_TIER2_SONE_VAD,
     FLOW_CAPTURE, FLOW_RENDER,
 }
+import x.sone.ui.icons.{paint_icon_chevron_down, paint_icon_speaker}
 import x.sone.ui.layout.{SoneLayout, rect_contains}
-import x.sone.ui.theme.{SoneTheme, paint_hairline_slider, paint_studio_card}
+import x.sone.ui.theme.{CARD_RADIUS, SoneTheme, paint_fluent_slider, paint_studio_card}
 import x.ui.{SurfaceRect}
-import x.ui.kit.vector_icons.{IconId, paint_icon}
-import x.ui.math_util.{clamp01_f32, max_f32}
+import x.ui.math_util.{clamp01_f32, max_f32, min_f32}
 import x.ui.paint.{Paint, Painter, RRect}
 import x.ui.shadcn.components.{bounds, label_width, paint_label}
 import x.ui.shadcn.theme.{alpha_tint}
 
-pub const APP_ROW_H: f32 = 62.0
-pub const APP_ROW_GAP: f32 = 8.0
-pub const BUS_STRIP_H: f32 = 42.0
+pub const APP_ROW_H: f32 = 66.0
+pub const BUS_STRIP_H: f32 = 44.0
 
 pub struct RoutingHit {
     pub kind: String = "",
@@ -53,6 +54,39 @@ fn endpoint_short_name(engine: SoneEngine, id: String, fallback: String) -> Stri
     return fallback
 }
 
+fn app_initial(name: String) -> String {
+    if byte_len(name) <= 0 { return "A" }
+    let b = byte_at(name, 0)
+    if b == 67 || b == 99 { return "C" }
+    if b == 68 || b == 100 { return "D" }
+    if b == 83 || b == 115 { return "S" }
+    if b == 90 || b == 122 { return "Z" }
+    if b == 79 || b == 111 { return "O" }
+    if b == 70 || b == 102 { return "F" }
+    if b == 77 || b == 109 { return "M" }
+    return "A"
+}
+
+fn app_chip_colors(t: SoneTheme, idx: i64) -> (u32, u32) {
+    let slot = idx % 5
+    if t.is_dark {
+        return match slot {
+            0 => (0x172542ff, 0x60a5faff),
+            1 => (0x1e2040ff, 0x818cf8ff),
+            2 => (0x102a24ff, 0x34d399ff),
+            3 => (0x12263aff, 0x38bdf8ff),
+            _ => (0x1e2330ff, 0x94a3b8ff),
+        }
+    }
+    return match slot {
+        0 => (0xeff6ffff, 0x2563ebff),
+        1 => (0xeef2ffff, 0x4f46e5ff),
+        2 => (0xecfdf5ff, 0x059669ff),
+        3 => (0xf0f9ffff, 0x0284c7ff),
+        _ => (0xf1f5f9ff, 0x475569ff),
+    }
+}
+
 fn clip_text(mut p: Painter, x: f32, cy: f32, w: f32, text: String, size: f32, color: u32, strong: bool) -> void {
     if w <= 4.0 || byte_len(text) == 0 { return }
     let depth = p.push_clip_rect(bounds(x, cy - size * 0.9, w, size * 1.8))
@@ -70,15 +104,22 @@ fn next_tier(engine: SoneEngine) -> i32 {
     return BUS_TIER0_LOOPBACK
 }
 
-fn col_geometry(c: SurfaceRect) -> (f32, f32, f32, f32, f32, f32) {
-    let name_x = c.x + 14.0
-    let dd_x = c.x + 162.0
-    let dd_w: f32 = 176.0
-    let mute_x = c.x + c.w - 36.0
-    let pct_x = mute_x - 42.0
-    let vol_x = dd_x + dd_w + 22.0
-    let vol_w = max_f32(100.0, pct_x - 14.0 - vol_x)
-    return (name_x, dd_x, dd_w, vol_x, vol_w, pct_x)
+fn col_geometry(card: SurfaceRect) -> (f32, f32, f32, f32, f32, f32, f32) {
+    let chip_x = card.x + 20.0
+    let mute_x = card.x + card.w - 46.0
+    let pct_x = mute_x - 44.0
+    let vol_w: f32 = min_f32(170.0, max_f32(120.0, card.w * 0.255))
+    let vol_x = pct_x - 12.0 - vol_w
+    let dd_w: f32 = 166.0
+    let dd_x = vol_x - 20.0 - dd_w
+    return (chip_x, dd_x, dd_w, vol_x, vol_w, pct_x, mute_x)
+}
+
+fn card_rect(lay: SoneLayout) -> SurfaceRect {
+    let c = lay.content_rect
+    let top_y = c.y + 34.0
+    let h = max_f32(310.0, c.h - 34.0 - 14.0 - BUS_STRIP_H)
+    return bounds(c.x, top_y, c.w, h)
 }
 
 pub fn paint_routing_view(
@@ -93,83 +134,113 @@ pub fn paint_routing_view(
     dpi: f32,
 ) -> void {
     let c = lay.content_rect
-    let mut y = c.y + 4.0
 
-    // Header + bare session count
+    // Clean section heading + quiet session count
     let r_title = tr(lang, "routing.simple_title")
-    paint_label(mut p, c.x, y + 14.0, r_title, 16.5, t.primary_text, true)
+    paint_label(mut p, c.x + 2.0, c.y + 15.0, r_title, 15.5, t.primary_text, true)
     let app_cnt = tr_count(lang, "routing.active_sessions", engine.sessions.len())
-    paint_label(mut p, c.x + 12.0 + label_width(r_title, 16.5, true), y + 15.0, app_cnt, 11.5, t.meta_text, false)
+    paint_label(mut p, c.x + c.w - 2.0 - label_width(app_cnt, 11.5, false), c.y + 15.0, app_cnt, 11.5, t.meta_text, false)
 
-    let (name_x, dd_x, dd_w, vol_x, vol_w, pct_x) = col_geometry(c)
-    let mute_x = c.x + c.w - 36.0
+    // Single Airy Elevated White Card containing 5 spacious rows
+    let card = card_rect(lay)
+    paint_studio_card(mut p, t, card, CARD_RADIUS, false, dpi)
 
-    // Bare column headers
-    y = y + 40.0
-    paint_label(mut p, name_x, y + 8.0, tr(lang, "routing.col_app"), 10.5, t.meta_text, false)
-    paint_label(mut p, dd_x + 4.0, y + 8.0, tr(lang, "routing.col_target"), 10.5, t.meta_text, false)
-    paint_label(mut p, vol_x, y + 8.0, tr(lang, "routing.col_volume"), 10.5, t.meta_text, false)
+    let (chip_x, dd_x, dd_w, vol_x, vol_w, pct_x, mute_x) = col_geometry(card)
 
-    y = y + 26.0
-    let max_app_y = c.y + c.h - BUS_STRIP_H - 12.0
+    // Quiet column labels inside top of card
+    let hdr_y = card.y + 22.0
+    paint_label(mut p, chip_x, hdr_y, tr(lang, "routing.col_app"), 11.0, t.meta_text, false)
+    paint_label(mut p, dd_x + 4.0, hdr_y, tr(lang, "routing.col_target"), 11.0, t.meta_text, false)
+    paint_label(mut p, vol_x, hdr_y, tr(lang, "routing.col_volume"), 11.0, t.meta_text, false)
+
+    let rows_y0 = card.y + 40.0
+    let max_y = card.y + card.h - 10.0
+    let mut y = rows_y0
     let mut i: i64 = 0
     while i < engine.sessions.len() {
-        if y + APP_ROW_H > max_app_y { break }
+        if y + APP_ROW_H > max_y { break }
         let sess = engine.sessions[i]
-        let rr = bounds(c.x, y, c.w, APP_ROW_H)
         let rcy = y + APP_ROW_H * 0.5
         let is_hov = hover_kind == "app_row" && hover_idx == i
 
-        paint_studio_card(mut p, t, rr, 10.0, is_hov || active_dropdown_idx == i, dpi)
+        if is_hov || active_dropdown_idx == i {
+            let hr = bounds(card.x + 8.0, y + 4.0, card.w - 16.0, APP_ROW_H - 8.0)
+            p.draw_rrect(RRect.uniform(hr, 10.0), Paint.fill(t.tile_bg))
+        }
 
-        // Monochrome icon + app name (no PID clutter)
-        paint_icon(mut p, IconId.Activity, name_x, rcy - 7.0, 14.0, if sess.muted { t.meta_text } else { t.icon_text }, dpi)
-        clip_text(mut p, name_x + 24.0, rcy, dd_x - (name_x + 24.0) - 10.0, sess.display_name, 13.0, if sess.muted { t.meta_text } else { t.primary_text }, true)
+        // Soft-tinted 34×34 rounded monogram chip
+        let (chip_bg, chip_fg) = app_chip_colors(t, i)
+        let chip_r = bounds(chip_x, rcy - 17.0, 34.0, 34.0)
+        p.draw_rrect(RRect.uniform(chip_r, 10.0), Paint.fill(if sess.muted { t.tile_bg } else { chip_bg }))
+        let ini = app_initial(sess.display_name)
+        let ini_w = label_width(ini, 14.0, true)
+        paint_label(
+            mut p, chip_r.x + (34.0 - ini_w) * 0.5, rcy, ini, 14.0,
+            if sess.muted { t.meta_text } else { chip_fg }, true,
+        )
 
-        // Clean target output dropdown
+        // App name
+        let name_x = chip_x + 46.0
+        clip_text(
+            mut p, name_x, rcy, max_f32(50.0, dd_x - name_x - 10.0),
+            sess.display_name, 13.5, if sess.muted { t.meta_text } else { t.primary_text }, true,
+        )
+
+        // Soft rounded target dropdown (zero harsh border)
         let dd_r = bounds(dd_x, rcy - 15.0, dd_w, 30.0)
         let target_label = endpoint_short_name(engine, sess.render_endpoint_id, tr(lang, "routing.fallback_target"))
-        let dd_bg = if active_dropdown_idx == i { alpha_tint(t.accent_bt, 30) } else { t.canvas_bg }
-        p.draw_rrect(RRect.uniform(dd_r, 7.0), Paint.fill(dd_bg))
-        clip_text(mut p, dd_r.x + 10.0, rcy, dd_r.w - 30.0, target_label, 11.5, t.primary_text, false)
-        paint_icon(mut p, IconId.ChevronDown, dd_r.x + dd_r.w - 20.0, rcy - 6.0, 12.0, t.icon_text, dpi)
+        let dd_bg = if active_dropdown_idx == i { t.accent_soft } else { t.canvas_bg }
+        p.draw_rrect(RRect.uniform(dd_r, 8.0), Paint.fill(dd_bg))
+        if active_dropdown_idx == i {
+            p.draw_rrect(RRect.uniform(dd_r, 8.0), Paint.stroke_inside(alpha_tint(t.accent_bt, 90), 1.0))
+        }
+        clip_text(mut p, dd_r.x + 11.0, rcy, dd_r.w - 30.0, target_label, 11.5, t.primary_text, false)
+        paint_icon_chevron_down(mut p, dd_r.x + dd_r.w - 20.0, rcy - 5.5, 11.0, t.icon_text)
 
-        // Precision 4px brushed-titanium hairline volume slider
-        paint_hairline_slider(
-            mut p, t, bounds(vol_x, rcy - 9.0, vol_w, 18.0),
+        // Crisp 170px 6px Fluent slider
+        paint_fluent_slider(
+            mut p, t, bounds(vol_x, rcy - 10.0, vol_w, 20.0),
             if sess.muted { 0.0 } else { sess.volume_scalar },
-            t.slider_fill, t.knob_dot, sess.muted,
+            t.accent_bt, sess.muted,
             hover_kind == "app_vol" && hover_idx == i, false, dpi,
         )
 
-        // Tabular % readout
+        // Tabular %
         let v_txt = if sess.muted { "0%" } else { fmt_pct(sess.volume_scalar) }
-        paint_label(mut p, pct_x + (34.0 - label_width(v_txt, 11.5, true)), rcy, v_txt, 11.5, if sess.muted { t.accent_mute } else { t.primary_text }, true)
+        paint_label(
+            mut p, pct_x + (38.0 - label_width(v_txt, 12.0, true)), rcy,
+            v_txt, 12.0, if sess.muted { t.accent_mute } else { t.primary_text }, true,
+        )
 
-        // Quiet circular mute dot
-        let m_r = bounds(mute_x, rcy - 12.0, 24.0, 24.0)
+        // Crisp vector speaker mute button
+        let m_r = bounds(mute_x, rcy - 14.0, 28.0, 28.0)
         if sess.muted {
-            p.draw_rrect(RRect.uniform(m_r, 12.0), Paint.fill(alpha_tint(t.accent_mute, 34)))
+            p.draw_rrect(RRect.uniform(m_r, 8.0), Paint.fill(t.mute_soft))
         }
-        p.draw_circle(m_r.x + 12.0, rcy, 3.5, Paint.fill(if sess.muted { t.accent_mute } else { t.meta_text }))
+        paint_icon_speaker(
+            mut p, m_r.x + 6.0, m_r.y + 6.0, 16.0,
+            if sess.muted { t.accent_mute } else { t.icon_text }, sess.muted,
+        )
 
-        y = y + APP_ROW_H + APP_ROW_GAP
+        y = y + APP_ROW_H
         i = i + 1
     }
 
-    // Bottom quiet single-line virtual bus status bar
+    // Bottom quiet white virtual audio bus status pill
     let strip_r = bounds(c.x, c.y + c.h - BUS_STRIP_H, c.w, BUS_STRIP_H)
-    paint_studio_card(mut p, t, strip_r, 10.0, hover_kind == "tier", dpi)
+    paint_studio_card(mut p, t, strip_r, 12.0, hover_kind == "tier", dpi)
     let b_key = if engine.bus.active_tier == BUS_TIER2_SONE_VAD {
-        "routing.bus_strip_t2"
+        "routing.bus_pill_t2"
     } else if engine.bus.active_tier == BUS_TIER1_SIGNED_CABLE {
-        "routing.bus_strip_t1"
+        "routing.bus_pill_t1"
     } else {
-        "routing.bus_strip_t0"
+        "routing.bus_pill_t0"
     }
-    p.draw_circle(strip_r.x + 16.0, strip_r.y + strip_r.h * 0.5, 3.0, Paint.fill(t.accent_bt))
-    paint_label(mut p, strip_r.x + 28.0, strip_r.y + strip_r.h * 0.5, tr(lang, b_key), 11.5, t.icon_text, false)
-    let _ = dpi
+    let scy = strip_r.y + strip_r.h * 0.5
+    p.draw_circle(strip_r.x + 18.0, scy, 3.2, Paint.fill(0x10b981ff))
+    paint_label(mut p, strip_r.x + 30.0, scy, tr(lang, b_key), 11.5, t.icon_text, false)
+    let sw_mode = tr(lang, "routing.switch_mode")
+    paint_label(mut p, strip_r.x + strip_r.w - 18.0 - label_width(sw_mode, 11.5, true), scy, sw_mode, 11.5, t.accent_bt, true)
 }
 
 pub fn hit_test_routing_view(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f32) -> RoutingHit {
@@ -179,28 +250,28 @@ pub fn hit_test_routing_view(lay: SoneLayout, engine: SoneEngine, mx: f32, my: f
         return RoutingHit { kind: "tier", tier: next_tier(engine), idx: 0 }
     }
 
-    let (_, dd_x, dd_w, vol_x, vol_w, _) = col_geometry(c)
-    let mute_x = c.x + c.w - 36.0
-    let mut y = c.y + 4.0 + 40.0 + 26.0
+    let card = card_rect(lay)
+    let (_, dd_x, dd_w, vol_x, vol_w, _, mute_x) = col_geometry(card)
+    let mut y = card.y + 40.0
     let mut i: i64 = 0
     while i < engine.sessions.len() {
         let sess = engine.sessions[i]
-        let rr = bounds(c.x, y, c.w, APP_ROW_H)
+        let rr = bounds(card.x, y, card.w, APP_ROW_H)
         if rect_contains(rr, mx, my) {
             let rcy = y + APP_ROW_H * 0.5
             let dd_r = bounds(dd_x, rcy - 15.0, dd_w, 30.0)
             if rect_contains(dd_r, mx, my) {
                 return RoutingHit { kind: "app_dd", pid: sess.pid, flow: FLOW_RENDER, idx: i, anchor_rect: dd_r }
             }
-            if rect_contains(bounds(vol_x, rcy - 13.0, vol_w, 26.0), mx, my) {
+            if rect_contains(bounds(vol_x, rcy - 14.0, vol_w, 28.0), mx, my) {
                 let ratio = clamp01_f32((mx - vol_x) / max_f32(1.0, vol_w))
                 return RoutingHit { kind: "app_vol", pid: sess.pid, idx: i, value: ratio }
             }
-            if rect_contains(bounds(mute_x - 6.0, rcy - 16.0, 36.0, 32.0), mx, my) {
+            if rect_contains(bounds(mute_x - 4.0, rcy - 18.0, 36.0, 36.0), mx, my) {
                 return RoutingHit { kind: "app_mute", pid: sess.pid, idx: i }
             }
         }
-        y = y + APP_ROW_H + APP_ROW_GAP
+        y = y + APP_ROW_H
         i = i + 1
     }
     let _ = FLOW_CAPTURE

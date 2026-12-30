@@ -147,11 +147,16 @@ pub fn all_keys() -> Vec[String] {
     k.push("studio.adv_expand")
     k.push("studio.adv_collapse")
     k.push("studio.bt_connected")
+    k.push("studio.bt_stereo_connected")
     k.push("studio.usb_connected")
     k.push("studio.virt_ready")
+    k.push("studio.virt_bus_sub")
     k.push("studio.wired_connected")
     k.push("studio.bt_anti_muffle")
     k.push("studio.vmic_short")
+    k.push("studio.mic_virt_sub")
+    k.push("studio.adv_dsp_link")
+    k.push("studio.adv_dsp_hide")
     k.push("sidebar.bus_ready_t1")
     k.push("sidebar.bus_ready_t0")
     k.push("sidebar.bt_guard_short")
@@ -166,12 +171,18 @@ pub fn all_keys() -> Vec[String] {
     k.push("sync.calib_btn_play")
     k.push("sync.calib_btn_stop")
     k.push("sync.calib_hint_short")
+    k.push("sync.linked_bus_status")
     k.push("routing.simple_title")
     k.push("routing.bus_strip_t0")
     k.push("routing.bus_strip_t1")
     k.push("routing.bus_strip_t2")
+    k.push("routing.bus_pill_t0")
+    k.push("routing.bus_pill_t1")
+    k.push("routing.bus_pill_t2")
+    k.push("routing.switch_mode")
     k.push("pop.section_out")
     k.push("pop.section_mic")
+    k.push("pop.tile_mic")
     k.push("pop.section_dual")
     k.push("pop.open_sone")
     k.push("tip.search_title")
@@ -458,11 +469,16 @@ pub fn en_msg(key: String) -> String {
         "studio.adv_expand" => "Virtual mic options ›",
         "studio.adv_collapse" => "Hide options ⌄",
         "studio.bt_connected" => "Bluetooth · Connected",
+        "studio.bt_stereo_connected" => "Bluetooth Stereo · Connected",
         "studio.usb_connected" => "USB · Connected",
         "studio.virt_ready" => "Virtual · Ready",
+        "studio.virt_bus_sub" => "Dual-headset sync bus",
         "studio.wired_connected" => "Audio · Connected",
         "studio.bt_anti_muffle" => "BT Hi-Fi",
         "studio.vmic_short" => "Virtual mic locked · switch anytime",
+        "studio.mic_virt_sub" => "Virtual mic locked · seamless swap",
+        "studio.adv_dsp_link" => "Virtual mic DSP & gain ›",
+        "studio.adv_dsp_hide" => "Hide DSP & gain ⌄",
         "sidebar.bus_ready_t1" => "Virtual bus ready",
         "sidebar.bus_ready_t0" => "Zero-driver mode",
         "sidebar.bt_guard_short" => "BT Hi-Fi Guard",
@@ -477,12 +493,18 @@ pub fn en_msg(key: String) -> String {
         "sync.calib_btn_play" => "Play sync clicks",
         "sync.calib_btn_stop" => "Stop clicks",
         "sync.calib_hint_short" => "Adjust delay until both clicks merge",
+        "sync.linked_bus_status" => "Master linked · ASRC clock locked",
         "routing.simple_title" => "App volume & output",
         "routing.bus_strip_t0" => "Virtual audio bus: Tier 0 zero-driver · Switch mode ›",
         "routing.bus_strip_t1" => "Virtual audio bus: Tier 1 ready · Switch mode ›",
         "routing.bus_strip_t2" => "Virtual audio bus: Tier 2 WaveRT · Switch mode ›",
+        "routing.bus_pill_t0" => "Virtual audio bus: Tier 0 ready (Zero-driver)",
+        "routing.bus_pill_t1" => "Virtual audio bus: Tier 1 ready (Signed cable)",
+        "routing.bus_pill_t2" => "Virtual audio bus: Tier 2 ready (WaveRT SHM)",
+        "routing.switch_mode" => "Switch mode ›",
         "pop.section_out" => "Output",
         "pop.section_mic" => "Microphone",
+        "pop.tile_mic" => "Microphone",
         "pop.section_dual" => "Dual Bluetooth",
         "pop.open_sone" => "Open Sone",
         "tip.search_title" => "Quick search",
@@ -532,7 +554,7 @@ pub fn en_msg(key: String) -> String {
         "routing.col_state" => "State",
         "routing.state_on" => "On",
         "routing.state_off" => "Off",
-        "routing.fallback_target" => "Sone Virtual Speaker (Dual BT)",
+        "routing.fallback_target" => "Sone Virtual Speaker",
         "routing.bus_title" => "Virtual audio bus",
         "routing.tier0_title" => "Tier 0 · Zero-driver",
         "routing.tier1_title" => "Tier 1 · Signed cable",
@@ -761,17 +783,22 @@ pub fn zh_msg(key: String) -> String {
         "studio.adv_expand" => "虚拟麦高级调节 ›",
         "studio.adv_collapse" => "收起高级调节 ⌄",
         "studio.bt_connected" => "蓝牙 · 已连接",
+        "studio.bt_stereo_connected" => "蓝牙立体声 · 已连接",
         "studio.usb_connected" => "USB · 已连接",
         "studio.virt_ready" => "虚拟设备 · 已就绪",
+        "studio.virt_bus_sub" => "双耳机同步总线",
         "studio.wired_connected" => "有线 · 已连接",
-        "studio.bt_anti_muffle" => "蓝牙防变音",
+        "studio.bt_anti_muffle" => "蓝牙保真",
         "studio.vmic_short" => "虚拟麦常驻，随时切换不掉线",
+        "studio.mic_virt_sub" => "虚拟麦常驻 · 切麦不掉线",
+        "studio.adv_dsp_link" => "虚拟麦降噪与增益设置 ›",
+        "studio.adv_dsp_hide" => "收起降噪与增益设置 ⌄",
         "sidebar.bus_ready_t1" => "虚拟声卡已就绪",
         "sidebar.bus_ready_t0" => "零驱动模式",
         "sidebar.bt_guard_short" => "BT 保真防护",
         "sync.header_title" => "双蓝牙同步输出",
-        "sync.header_sub" => "将系统声音实时同步到两副耳机",
-        "sync.toggle_on" => "同步中",
+        "sync.header_sub" => "系统声音实时同步到两副蓝牙耳机",
+        "sync.toggle_on" => "已开启",
         "sync.toggle_off" => "开启同步",
         "sync.card_a" => "耳机 A",
         "sync.card_b" => "耳机 B",
@@ -780,12 +807,18 @@ pub fn zh_msg(key: String) -> String {
         "sync.calib_btn_play" => "播放校准滴答声",
         "sync.calib_btn_stop" => "停止校准",
         "sync.calib_hint_short" => "拖动延迟直到两耳声音重合",
+        "sync.linked_bus_status" => "主音量已联动 · ASRC 时钟已锁定",
         "routing.simple_title" => "应用音量与输出",
         "routing.bus_strip_t0" => "虚拟声卡：Tier 0 零驱动 · 切换模式 ›",
         "routing.bus_strip_t1" => "虚拟声卡：Tier 1 已就绪 · 切换模式 ›",
         "routing.bus_strip_t2" => "虚拟声卡：Tier 2 WaveRT · 切换模式 ›",
+        "routing.bus_pill_t0" => "虚拟音频总线：Tier 0 已就绪（零驱动环回）",
+        "routing.bus_pill_t1" => "虚拟音频总线：Tier 1 已就绪（已签名虚拟声卡）",
+        "routing.bus_pill_t2" => "虚拟音频总线：Tier 2 已就绪（WaveRT SHM）",
+        "routing.switch_mode" => "切换模式 ›",
         "pop.section_out" => "输出",
         "pop.section_mic" => "麦克风",
+        "pop.tile_mic" => "麦克风",
         "pop.section_dual" => "双蓝牙同步",
         "pop.open_sone" => "打开 Sone",
         "tip.search_title" => "快捷搜索",
@@ -835,7 +868,7 @@ pub fn zh_msg(key: String) -> String {
         "routing.col_state" => "状态",
         "routing.state_on" => "开启",
         "routing.state_off" => "静音",
-        "routing.fallback_target" => "Sone 虚拟喇叭（双蓝牙）",
+        "routing.fallback_target" => "Sone 虚拟扬声器",
         "routing.bus_title" => "虚拟音频总线",
         "routing.tier0_title" => "Tier 0 · 零驱动",
         "routing.tier1_title" => "Tier 1 · 已签名虚拟声卡",

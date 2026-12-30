@@ -1,6 +1,7 @@
-//! Sone L4 Compact Acoustic Utility Grid Layout (`840×580` native, `max-width: 680px` stage).
+//! Sone L4 No-Sidebar Single-Surface Layout (`720×580` logical -> `1440×1160` @2x Retina).
 //!
-//! Strictly obeys C108: `SIDEBAR_WIDGET_COUNT == 1` (quiet footer bus status + BT guard toggle).
+//! Zero left sidebar (`SIDEBAR_W = 0.0`, `SIDEBAR_WIDGET_COUNT = 0`).
+//! Top 58px floating header with centered Apple Segmented Control Pill (`声音 | 双耳机 | 应用`).
 package x.sone.ui.layout
 
 import x.ui.{SurfaceRect}
@@ -8,35 +9,38 @@ import x.ui.math_util.{max_f32, min_f32}
 import x.ui.shadcn.components.{bounds}
 import x.ui.shadcn.craft.{OPTICAL_GRID_UNIT, clamp_tooltip_x, hit_flush_toolbar}
 
-pub const DEFAULT_WIN_W: f32 = 840.0
+pub const DEFAULT_WIN_W: f32 = 720.0
 pub const DEFAULT_WIN_H: f32 = 580.0
-pub const STAGE_MAX_W: f32 = 680.0
+pub const STAGE_MAX_W: f32 = 672.0
 
-pub const SIDEBAR_W: f32 = 168.0
-pub const TOPBAR_H: f32 = 44.0
-pub const SPINE_X: f32 = 16.0
-pub const NAV_ROW_H: f32 = 34.0
+pub const SIDEBAR_W: f32 = 0.0
+pub const TOPBAR_H: f32 = 58.0
+pub const SPINE_X: f32 = 24.0
+pub const SEG_W: f32 = 236.0
+pub const SEG_H: f32 = 34.0
+pub const SEG_INSET: f32 = 3.0
 pub const NAV_COUNT: i64 = 3
-pub const CONTENT_PAD_X: f32 = 20.0
+pub const CONTENT_PAD_X: f32 = 24.0
 pub const CONTENT_GAP: f32 = 14.0
 pub const TOOLBAR_BTN_SIZE: f32 = 32.0
 pub const TOOLBAR_COUNT: i64 = 2
 
-/// C108 Anti-Overload Invariant: at most 3 micro-widgets in the sidebar (ultra-quiet: 1).
-pub const SIDEBAR_WIDGET_COUNT: i64 = 1
+/// C108 Anti-Overload Invariant: no sidebar at all (`0 <= 3`).
+pub const SIDEBAR_WIDGET_COUNT: i64 = 0
 
-pub const POPOVER_W: f32 = 320.0
-pub const POPOVER_H: f32 = 420.0
-pub const PALETTE_W: f32 = 520.0
+pub const POPOVER_W: f32 = 340.0
+pub const POPOVER_H: f32 = 450.0
+pub const PALETTE_W: f32 = 500.0
 pub const PALETTE_H: f32 = 360.0
-pub const ONBOARD_W: f32 = 760.0
-pub const ONBOARD_H: f32 = 470.0
+pub const ONBOARD_W: f32 = 668.0
+pub const ONBOARD_H: f32 = 506.0
 
 pub struct SoneLayout {
-    pub w: f32 = 840.0,
+    pub w: f32 = 720.0,
     pub h: f32 = 580.0,
     pub sidebar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub topbar_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    pub seg_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub content_rect: SurfaceRect = SurfaceRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     pub toolbar_x: f32 = 0.0,
     pub toolbar_y: f32 = 0.0,
@@ -59,26 +63,26 @@ pub fn snap_grid(v: f32) -> f32 {
 pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
     let w = max_f32(320.0, w_raw)
     let h = max_f32(360.0, h_raw)
-    let main_w = max_f32(280.0, w - SIDEBAR_W)
-    let inner_max_w = max_f32(240.0, main_w - CONTENT_PAD_X * 2.0)
+    let inner_max_w = max_f32(280.0, w - CONTENT_PAD_X * 2.0)
     let content_w = min_f32(STAGE_MAX_W, inner_max_w)
-    let content_x = snap_grid(SIDEBAR_W + (main_w - content_w) * 0.5)
+    let content_x = snap_grid((w - content_w) * 0.5)
 
+    // Centered Apple Segmented Control Pill (`236×34`)
+    let seg_w = min_f32(SEG_W, max_f32(180.0, w - 260.0))
+    let seg_x = snap_grid((w - seg_w) * 0.5)
+    let seg_y = snap_grid((TOPBAR_H - SEG_H) * 0.5)
+
+    // Right controls: bare `中文 / EN` toggle + Moon/Sun + Search (⌘K)
     let tb_w = TOOLBAR_BTN_SIZE * builtin.lossy_to[f32](TOOLBAR_COUNT)
-    let tb_x = snap_grid(content_x + content_w - tb_w + 6.0)
+    let tb_x = snap_grid(content_x + content_w - tb_w + 4.0)
     let tb_y = snap_grid((TOPBAR_H - TOOLBAR_BTN_SIZE) * 0.5)
-    let lang_w: f32 = 64.0
+    let lang_w: f32 = 62.0
     let lang_x = snap_grid(tb_x - 8.0 - lang_w)
     let lang_y = snap_grid((TOPBAR_H - 26.0) * 0.5)
-    let sr_x = tb_x + TOOLBAR_BTN_SIZE
-    let sr_y = tb_y
 
-    // Quiet compact sidebar footer (status dot + subtle BT guard toggle)
-    let sb_inner_w = SIDEBAR_W - 20.0
-    let hfp_r = bounds(10.0, h - 42.0, sb_inner_w, 28.0)
-    let tick_r = bounds(10.0, h - 68.0, sb_inner_w, 24.0)
-    let wave_r = bounds(0.0, 0.0, 0.0, 0.0)
-    let toast_r = bounds(10.0, h - 108.0, sb_inner_w, 30.0)
+    // Bottom-centered floating toast pill
+    let toast_w: f32 = 240.0
+    let toast_r = bounds(snap_grid((w - toast_w) * 0.5), h - 46.0, toast_w, 32.0)
 
     let pal_w = min_f32(PALETTE_W, max_f32(280.0, w - 32.0))
     let pal_h = min_f32(PALETTE_H, max_f32(240.0, h - 48.0))
@@ -86,38 +90,52 @@ pub fn compute_layout(w_raw: f32, h_raw: f32) -> SoneLayout {
     let pal_y = snap_grid(max_f32(44.0, (h - pal_h) * 0.36))
 
     let pop_w = min_f32(POPOVER_W, max_f32(280.0, w - 16.0))
-    let pop_h = min_f32(POPOVER_H, max_f32(340.0, h - 16.0))
+    let pop_h = min_f32(POPOVER_H, max_f32(360.0, h - 16.0))
     let pop_x = if w <= POPOVER_W + 24.0 { snap_grid((w - pop_w) * 0.5) } else { snap_grid(w - pop_w - 24.0) }
-    let pop_y = if h <= POPOVER_H + 64.0 { snap_grid((h - pop_h) * 0.5) } else { snap_grid(TOPBAR_H + 20.0) }
+    let pop_y = if h <= POPOVER_H + 64.0 { snap_grid((h - pop_h) * 0.5) } else { snap_grid(TOPBAR_H + 10.0) }
 
     let onb_w = min_f32(ONBOARD_W, max_f32(300.0, w - 32.0))
-    let onb_h = min_f32(ONBOARD_H, max_f32(320.0, h - 32.0))
+    let onb_h = min_f32(ONBOARD_H, max_f32(360.0, h - 24.0))
     let onb_x = snap_grid((w - onb_w) * 0.5)
-    let onb_y = snap_grid((h - onb_h) * 0.5)
+    let onb_y = snap_grid((h - onb_h) * 0.5 + 6.0)
 
     return SoneLayout {
         w: w,
         h: h,
-        sidebar_rect: bounds(0.0, 0.0, SIDEBAR_W, h),
-        topbar_rect: bounds(SIDEBAR_W, 0.0, main_w, TOPBAR_H),
-        content_rect: bounds(content_x, TOPBAR_H + 12.0, content_w, max_f32(280.0, h - TOPBAR_H - 32.0)),
+        sidebar_rect: bounds(0.0, 0.0, 0.0, 0.0),
+        topbar_rect: bounds(0.0, 0.0, w, TOPBAR_H),
+        seg_rect: bounds(seg_x, seg_y, seg_w, SEG_H),
+        content_rect: bounds(content_x, TOPBAR_H + 8.0, content_w, max_f32(320.0, h - TOPBAR_H - 28.0)),
         toolbar_x: tb_x,
         toolbar_y: tb_y,
-        wave_widget_rect: wave_r,
-        tick_widget_rect: tick_r,
-        hfp_switch_rect: hfp_r,
+        wave_widget_rect: bounds(0.0, 0.0, 0.0, 0.0),
+        tick_widget_rect: bounds(0.0, 0.0, 0.0, 0.0),
+        hfp_switch_rect: bounds(0.0, 0.0, 0.0, 0.0),
         toast_rect: toast_r,
         lang_pill_rect: bounds(lang_x, lang_y, lang_w, 26.0),
-        search_trigger_rect: bounds(sr_x, sr_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE),
+        search_trigger_rect: bounds(tb_x + TOOLBAR_BTN_SIZE, tb_y, TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE),
         palette_rect: bounds(pal_x, pal_y, pal_w, pal_h),
         popover_rect: bounds(pop_x, pop_y, pop_w, pop_h),
         onboard_rect: bounds(onb_x, onb_y, onb_w, onb_h),
     }
 }
 
-/// Primary sidebar nav row rect (0 = Sound, 1 = Dual Audio, 2 = Apps).
+/// Segment pill rect inside the centered top segmented control (0 = 声音, 1 = 双耳机, 2 = 应用).
+pub fn seg_item_rect(lay: SoneLayout, idx: i64) -> SurfaceRect {
+    let inner_w = lay.seg_rect.w - SEG_INSET * 2.0
+    let sw = inner_w / builtin.lossy_to[f32](NAV_COUNT)
+    return bounds(
+        lay.seg_rect.x + SEG_INSET + builtin.lossy_to[f32](idx) * sw,
+        lay.seg_rect.y + SEG_INSET,
+        sw,
+        lay.seg_rect.h - SEG_INSET * 2.0,
+    )
+}
+
+/// Legacy helper returning default segment rect for `motion.retarget_nav`.
 pub fn nav_item_rect(idx: i64) -> SurfaceRect {
-    return bounds(8.0, 58.0 + builtin.lossy_to[f32](idx) * (NAV_ROW_H + 4.0), SIDEBAR_W - 16.0, NAV_ROW_H)
+    let lay = compute_layout(DEFAULT_WIN_W, DEFAULT_WIN_H)
+    return seg_item_rect(lay, idx)
 }
 
 pub fn profile_pill_rect(lay: SoneLayout, idx: i64, x_off: f32, w: f32) -> SurfaceRect {

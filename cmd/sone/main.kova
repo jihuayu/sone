@@ -2,9 +2,9 @@
 //!
 //! Supported commands:
 //!   sone
-//!   sone --demo --view {studio,sync,routing} --lang {zh,en,auto} --screenshot <path> --width 840 --height 580
-//!   sone --demo --popover --screenshot <path>
-//!   sone --demo --onboarding --screenshot <path>
+//!   sone --demo --view {studio,sync,routing} --lang {zh,en,auto} --scale 2.0 --screenshot <path>
+//!   sone --demo --popover --lang zh --screenshot <path>
+//!   sone --demo --onboarding --intent dual_cinema --step 1 --lang zh --screenshot <path>
 //!   sone list
 //!   sone switch --mic <id> --speaker <id>
 //!   sone dual --a <id> --b <id> --offset-ms <n>
@@ -27,7 +27,7 @@ import x.sone.ui.app.{SoneAppConfig, run_sone_app}
 pub struct CliParsed {
     pub command: String = "gui",
     pub demo: bool = false,
-    pub light_mode: bool = false,
+    pub light_mode: bool = true,
     pub reduced_motion: bool = false,
     pub view: String = "studio",
     pub lang: String = "auto",
@@ -39,13 +39,45 @@ pub struct CliParsed {
     pub smoke: bool = false,
     pub auto_exit_ms: u64 = 0,
     pub screenshot_path: String = "",
-    pub width_px: u32 = 840,
+    pub width_px: u32 = 720,
     pub height_px: u32 = 580,
+    pub paint_scale: f32 = 0.0,
     pub mic_id: String = "",
     pub speaker_id: String = "",
     pub dual_a: String = "",
     pub dual_b: String = "",
     pub offset_ms: f32 = 0.0,
+}
+
+fn parse_f32_str(s: String, fallback: f32) -> f32 {
+    let n = byte_len(s)
+    if n <= 0 { return fallback }
+    let mut whole: f32 = 0.0
+    let mut frac: f32 = 0.0
+    let mut div: f32 = 1.0
+    let mut seen_dot = false
+    let mut seen_digit = false
+    let mut i: i64 = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b == 46 && !seen_dot {
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            seen_digit = true
+            let d = builtin.lossy_to[f32](b - 48)
+            if seen_dot {
+                div = div * 10.0
+                frac = frac + d / div
+            } else {
+                whole = whole * 10.0 + d
+            }
+        } else {
+            return fallback
+        }
+        i = i + 1
+    }
+    if !seen_digit { return fallback }
+    return whole + frac
 }
 
 fn parse_u64_str(s: String, fallback: u64) -> u64 {
@@ -83,6 +115,11 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
             out.demo = true
         } else if a == "--light" {
             out.light_mode = true
+        } else if a == "--dark" {
+            out.light_mode = false
+        } else if a == "--scale" && i + 1 < argv.len() {
+            i = i + 1
+            out.paint_scale = parse_f32_str(argv[i], 2.0)
         } else if a == "--reduced-motion" {
             out.reduced_motion = true
         } else if a == "--palette" {
@@ -112,7 +149,7 @@ pub fn parse_cli_args(argv: []String) -> CliParsed {
             out.screenshot_path = argv[i]
         } else if a == "--width" && i + 1 < argv.len() {
             i = i + 1
-            out.width_px = builtin.truncate[u32](parse_u64_str(argv[i], 840))
+            out.width_px = builtin.truncate[u32](parse_u64_str(argv[i], 720))
         } else if a == "--height" && i + 1 < argv.len() {
             i = i + 1
             out.height_px = builtin.truncate[u32](parse_u64_str(argv[i], 580))
@@ -203,10 +240,18 @@ pub fn main() -> void {
         return
     }
 
+    let eff_scale: f32 = if cli.paint_scale > 0.25 {
+        cli.paint_scale
+    } else if byte_len(cli.screenshot_path) > 0 {
+        2.0
+    } else {
+        1.0
+    }
     let app_cfg = SoneAppConfig {
         title: tr(lang, "app.title"),
         width_px: cli.width_px,
         height_px: cli.height_px,
+        paint_scale: eff_scale,
         demo: cli.demo,
         light_mode: cli.light_mode,
         reduced_motion: cli.reduced_motion,

@@ -18,8 +18,8 @@ import x.ui.shadcn.craft.{
 
 @test("C101: concentric radii obey r_inner = max(2, r_outer - inset)")
 fn test_c101_concentric_radii() -> void {
-    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 6.0)
-    assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 8.0)
+    assert(concentric_radius(CARD_RADIUS, CONTROL_INSET) == 11.0)
+    assert(concentric_radius(POPOVER_OUTER_RADIUS, POPOVER_INSET) == 10.0)
     assert(concentric_radius(CRAFT_PALETTE_OUTER_RADIUS, CRAFT_PALETTE_INSET) == 8.0)
     assert(concentric_radius(4.0, 10.0) == 2.0)
 }
@@ -48,10 +48,10 @@ fn test_luminance_tiers() -> void {
     assert(lp < li && li < lm)
 }
 
-@test("C108: sidebar micro-widget count strictly <= 3")
+@test("C108: sidebar micro-widget count strictly <= 3 (no sidebar)")
 fn test_c108_sidebar_restraint() -> void {
     assert(SIDEBAR_WIDGET_COUNT <= 3)
-    assert(SIDEBAR_WIDGET_COUNT == 1)
+    assert(SIDEBAR_WIDGET_COUNT == 0)
 }
 
 @test("ToolbarTooltipGroup 4 golden rules: 400ms cold, 0ms warm, 300ms grace, 0ms click dismiss, 8px clamp")
@@ -92,9 +92,9 @@ fn test_tooltip_golden_rules() -> void {
     assert(!g.is_visible())
 
     // Edge clamp >= 8px & 0px flush hit strip
-    let lay = compute_layout(840.0, 580.0)
+    let lay = compute_layout(720.0, 580.0)
     let tx = tooltip_clamped_x(lay, TOOLBAR_COUNT - 1, 220.0)
-    assert(tx >= 8.0 && tx + 220.0 <= 840.0 - 8.0)
+    assert(tx >= 8.0 && tx + 220.0 <= 720.0 - 8.0)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + 1.0, lay.toolbar_y + 10.0) == 0)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE, lay.toolbar_y + 10.0) == 1)
     assert(hit_toolbar_btn(lay, lay.toolbar_x + TOOLBAR_BTN_SIZE * 2.0 - 0.1, lay.toolbar_y + 10.0) == 1)
@@ -177,4 +177,10 @@ fn test_cli_arg_parsing() -> void {
     let a9 = ["sone", "--lang", "auto"]
     let p9 = parse_cli_args(a9[0..3])
     assert(p9.lang == "auto")
+
+    let a10 = ["sone", "--demo", "--dark", "--scale", "2.0"]
+    let p10 = parse_cli_args(a10[0..5])
+    assert(!p10.light_mode && p10.paint_scale == 2.0)
+    assert(p1.light_mode)
+    assert(p2.width_px == 720 && p2.height_px == 580)
 }

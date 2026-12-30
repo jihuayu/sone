@@ -1,0 +1,352 @@
+//! Sone L4 Custom SF-Symbol / Win11 Fluent Grade Bézier Audio Icons.
+//!
+//! Pure-vector `draw_path` / `draw_circle` / `draw_rrect` glyphs (`18×18` / `20×20` logical,
+//! `1.65–1.75px` rounded strokes) — zero crude generic Play/Activity stick-icons.
+package x.sone.ui.icons
+
+import std.text.{byte_at, byte_len}
+import x.sone.model.types.{
+    FLOW_CAPTURE, TRANSPORT_BLUETOOTH_A2DP, TRANSPORT_BLUETOOTH_HFP,
+    TRANSPORT_VIRTUAL_SONE, TRANSPORT_VIRTUAL_SYSVAD, TRANSPORT_VIRTUAL_VBCABLE,
+    AudioEndpoint,
+}
+import x.ui.math_util.{max_f32}
+import x.ui.paint.{
+    Paint, PaintPoint, Painter, PathBuilder, PathFillRule, RRect, StrokeCap, StrokeJoin,
+}
+import x.ui.shadcn.components.{bounds}
+
+fn rounded_stroke(color: u32, width: f32) -> Paint {
+    let mut pt = Paint.stroke_center(color, width)
+    pt.stroke_cap = StrokeCap.Round
+    pt.stroke_join = StrokeJoin.Round
+    return pt
+}
+
+/// Smooth arched headband + two soft rounded earcups.
+pub fn paint_icon_headphones(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.35, s * 0.095)
+    let st = rounded_stroke(color, sw)
+
+    // Arched headband
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.16, y + s * 0.56)
+    b.line_to(x + s * 0.16, y + s * 0.46)
+    b.cubic_to(x + s * 0.16, y + s * 0.10, x + s * 0.84, y + s * 0.10, x + s * 0.84, y + s * 0.46)
+    b.line_to(x + s * 0.84, y + s * 0.56)
+    let arch = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(arch, st)
+
+    // Left & right soft rounded earcups
+    let cup_w = s * 0.21
+    let cup_h = s * 0.34
+    let cup_r = s * 0.095
+    let cup_y = y + s * 0.50
+    p.draw_rrect(RRect.uniform(bounds(x + s * 0.12, cup_y, cup_w, cup_h), cup_r), st)
+    p.draw_rrect(RRect.uniform(bounds(x + s * 0.67, cup_y, cup_w, cup_h), cup_r), st)
+}
+
+/// Two sleek wireless earbud silhouettes (angled acoustic pod + slender stem).
+pub fn paint_icon_earbuds(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.30, s * 0.090)
+    let st = rounded_stroke(color, sw)
+
+    // Left earbud pod + stem
+    let mut bl = PathBuilder.create() catch { return }
+    bl.move_to(x + s * 0.28, y + s * 0.22)
+    bl.cubic_to(x + s * 0.12, y + s * 0.22, x + s * 0.12, y + s * 0.48, x + s * 0.28, y + s * 0.48)
+    bl.line_to(x + s * 0.36, y + s * 0.48)
+    bl.line_to(x + s * 0.36, y + s * 0.78)
+    bl.cubic_to(x + s * 0.36, y + s * 0.83, x + s * 0.29, y + s * 0.83, x + s * 0.29, y + s * 0.78)
+    bl.line_to(x + s * 0.29, y + s * 0.48)
+    let pl = bl.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(pl, st)
+    p.draw_circle(x + s * 0.36, y + s * 0.35, s * 0.045, Paint.fill(color))
+
+    // Right earbud pod + stem
+    let mut br = PathBuilder.create() catch { return }
+    br.move_to(x + s * 0.72, y + s * 0.22)
+    br.cubic_to(x + s * 0.88, y + s * 0.22, x + s * 0.88, y + s * 0.48, x + s * 0.72, y + s * 0.48)
+    br.line_to(x + s * 0.64, y + s * 0.48)
+    br.line_to(x + s * 0.64, y + s * 0.78)
+    br.cubic_to(x + s * 0.64, y + s * 0.83, x + s * 0.71, y + s * 0.83, x + s * 0.71, y + s * 0.78)
+    br.line_to(x + s * 0.71, y + s * 0.48)
+    let pr = br.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(pr, st)
+    p.draw_circle(x + s * 0.64, y + s * 0.35, s * 0.045, Paint.fill(color))
+}
+
+/// Classic speaker trapezoid cone + 2 crisp concentric curved sound-wave arcs (or slash when muted).
+pub fn paint_icon_speaker(mut p: Painter, x: f32, y: f32, size: f32, color: u32, muted: bool) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.30, s * 0.092)
+    let st = rounded_stroke(color, sw)
+
+    // Speaker cabinet + cone
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.14, y + s * 0.39)
+    b.line_to(x + s * 0.31, y + s * 0.39)
+    b.line_to(x + s * 0.51, y + s * 0.21)
+    b.line_to(x + s * 0.51, y + s * 0.79)
+    b.line_to(x + s * 0.31, y + s * 0.61)
+    b.line_to(x + s * 0.14, y + s * 0.61)
+    b.close()
+    let cone = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(cone, st)
+
+    if muted {
+        p.draw_line(
+            PaintPoint { x: x + s * 0.66, y: y + s * 0.37 },
+            PaintPoint { x: x + s * 0.88, y: y + s * 0.63 },
+            st,
+        )
+        p.draw_line(
+            PaintPoint { x: x + s * 0.88, y: y + s * 0.37 },
+            PaintPoint { x: x + s * 0.66, y: y + s * 0.63 },
+            st,
+        )
+    } else {
+        // Inner wave arc
+        let mut w1 = PathBuilder.create() catch { return }
+        w1.move_to(x + s * 0.66, y + s * 0.35)
+        w1.quad_to(x + s * 0.77, y + s * 0.50, x + s * 0.66, y + s * 0.65)
+        let pw1 = w1.build(PathFillRule.NonZero) catch { return }
+        p.draw_path(pw1, st)
+
+        // Outer wave arc
+        let mut w2 = PathBuilder.create() catch { return }
+        w2.move_to(x + s * 0.78, y + s * 0.23)
+        w2.quad_to(x + s * 0.96, y + s * 0.50, x + s * 0.78, y + s * 0.77)
+        let pw2 = w2.build(PathFillRule.NonZero) catch { return }
+        p.draw_path(pw2, st)
+    }
+}
+
+/// Studio condenser mic capsule + U-shaped cradle arc + vertical stem + flat rounded base.
+pub fn paint_icon_mic(mut p: Painter, x: f32, y: f32, size: f32, color: u32, muted: bool) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.30, s * 0.092)
+    let st = rounded_stroke(color, sw)
+
+    // Capsule pill
+    p.draw_rrect(
+        RRect.uniform(bounds(x + s * 0.35, y + s * 0.12, s * 0.30, s * 0.45), s * 0.15),
+        st,
+    )
+
+    // U-shaped cradle arc
+    let mut u = PathBuilder.create() catch { return }
+    u.move_to(x + s * 0.22, y + s * 0.44)
+    u.cubic_to(x + s * 0.22, y + s * 0.74, x + s * 0.78, y + s * 0.74, x + s * 0.78, y + s * 0.44)
+    let pu = u.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(pu, st)
+
+    // Stem & base
+    p.draw_line(
+        PaintPoint { x: x + s * 0.50, y: y + s * 0.67 },
+        PaintPoint { x: x + s * 0.50, y: y + s * 0.86 },
+        st,
+    )
+    p.draw_line(
+        PaintPoint { x: x + s * 0.33, y: y + s * 0.86 },
+        PaintPoint { x: x + s * 0.67, y: y + s * 0.86 },
+        st,
+    )
+
+    if muted {
+        p.draw_line(
+            PaintPoint { x: x + s * 0.17, y: y + s * 0.17 },
+            PaintPoint { x: x + s * 0.83, y: y + s * 0.83 },
+            rounded_stroke(color, max_f32(1.4, sw * 1.05)),
+        )
+    }
+}
+
+/// Clean twin-node audio routing / wave-link glyph for virtual audio buses.
+pub fn paint_icon_virtual_bus(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.30, s * 0.090)
+    let st = rounded_stroke(color, sw)
+
+    // Source node left
+    p.draw_circle(x + s * 0.21, y + s * 0.50, s * 0.10, st)
+    // Target nodes right (upper & lower)
+    p.draw_circle(x + s * 0.79, y + s * 0.28, s * 0.09, st)
+    p.draw_circle(x + s * 0.79, y + s * 0.72, s * 0.09, st)
+
+    // Smooth dual-branch S-curves
+    let mut b1 = PathBuilder.create() catch { return }
+    b1.move_to(x + s * 0.31, y + s * 0.48)
+    b1.cubic_to(x + s * 0.49, y + s * 0.48, x + s * 0.50, y + s * 0.28, x + s * 0.70, y + s * 0.28)
+    let p1 = b1.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(p1, st)
+
+    let mut b2 = PathBuilder.create() catch { return }
+    b2.move_to(x + s * 0.31, y + s * 0.52)
+    b2.cubic_to(x + s * 0.49, y + s * 0.52, x + s * 0.50, y + s * 0.72, x + s * 0.70, y + s * 0.72)
+    let p2 = b2.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(p2, st)
+}
+
+/// Crisp Apple/Fluent checkmark.
+pub fn paint_icon_check(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(8.0, size)
+    let sw = max_f32(1.5, s * 0.13)
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.18, y + s * 0.54)
+    b.line_to(x + s * 0.41, y + s * 0.76)
+    b.line_to(x + s * 0.83, y + s * 0.26)
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(path, rounded_stroke(color, sw))
+}
+
+/// Minimal sun icon (`1.5px` rounded stroke).
+pub fn paint_icon_sun(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.25, s * 0.088)
+    let st = rounded_stroke(color, sw)
+    let cx = x + s * 0.50
+    let cy = y + s * 0.50
+    p.draw_circle(cx, cy, s * 0.18, st)
+    let mut i: i64 = 0
+    while i < 8 {
+        let ang = builtin.lossy_to[f32](i) * 0.78539816
+        let ca = ang.cos()
+        let sa = ang.sin()
+        p.draw_line(
+            PaintPoint { x: cx + ca * s * 0.30, y: cy + sa * s * 0.30 },
+            PaintPoint { x: cx + ca * s * 0.42, y: cy + sa * s * 0.42 },
+            st,
+        )
+        i = i + 1
+    }
+}
+
+/// Minimal crescent moon icon.
+pub fn paint_icon_moon(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.25, s * 0.090)
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.74, y + s * 0.62)
+    b.cubic_to(x + s * 0.52, y + s * 0.70, x + s * 0.30, y + s * 0.48, x + s * 0.38, y + s * 0.24)
+    b.cubic_to(x + s * 0.16, y + s * 0.34, x + s * 0.14, y + s * 0.68, x + s * 0.36, y + s * 0.80)
+    b.cubic_to(x + s * 0.56, y + s * 0.90, x + s * 0.78, y + s * 0.78, x + s * 0.82, y + s * 0.60)
+    b.close()
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(path, rounded_stroke(color, sw))
+}
+
+/// Minimal search magnifier icon.
+pub fn paint_icon_search(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.30, s * 0.092)
+    let st = rounded_stroke(color, sw)
+    p.draw_circle(x + s * 0.44, y + s * 0.44, s * 0.26, st)
+    p.draw_line(
+        PaintPoint { x: x + s * 0.63, y: y + s * 0.63 },
+        PaintPoint { x: x + s * 0.84, y: y + s * 0.84 },
+        st,
+    )
+}
+
+/// Crisp Bluetooth glyph.
+pub fn paint_icon_bluetooth(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(10.0, size)
+    let sw = max_f32(1.25, s * 0.090)
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.28, y + s * 0.33)
+    b.line_to(x + s * 0.72, y + s * 0.68)
+    b.line_to(x + s * 0.50, y + s * 0.86)
+    b.line_to(x + s * 0.50, y + s * 0.14)
+    b.line_to(x + s * 0.72, y + s * 0.32)
+    b.line_to(x + s * 0.28, y + s * 0.67)
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(path, rounded_stroke(color, sw))
+}
+
+/// Minimal rounded chevron-down.
+pub fn paint_icon_chevron_down(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(8.0, size)
+    let sw = max_f32(1.25, s * 0.115)
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.22, y + s * 0.38)
+    b.line_to(x + s * 0.50, y + s * 0.66)
+    b.line_to(x + s * 0.78, y + s * 0.38)
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(path, rounded_stroke(color, sw))
+}
+
+/// Minimal rounded chevron-right.
+pub fn paint_icon_chevron_right(mut p: Painter, x: f32, y: f32, size: f32, color: u32) -> void {
+    let s = max_f32(8.0, size)
+    let sw = max_f32(1.25, s * 0.115)
+    let mut b = PathBuilder.create() catch { return }
+    b.move_to(x + s * 0.38, y + s * 0.22)
+    b.line_to(x + s * 0.66, y + s * 0.50)
+    b.line_to(x + s * 0.38, y + s * 0.78)
+    let path = b.build(PathFillRule.NonZero) catch { return }
+    p.draw_path(path, rounded_stroke(color, sw))
+}
+
+fn name_has_ci(hay: String, needle: String) -> bool {
+    let hn = byte_len(hay)
+    let nn = byte_len(needle)
+    if nn == 0 || nn > hn { return false }
+    let mut i: i64 = 0
+    while i <= hn - nn {
+        let mut ok = true
+        let mut j: i64 = 0
+        while j < nn {
+            let a = byte_at(hay, i + j)
+            let b = byte_at(needle, j)
+            let al = if a >= 65 && a <= 90 { a + 32 } else { a }
+            let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
+            if al != bl { ok = false; break }
+            j = j + 1
+        }
+        if ok { return true }
+        i = i + 1
+    }
+    return false
+}
+
+/// Smart audio hardware icon dispatcher based on endpoint metadata & name.
+pub fn paint_endpoint_icon(
+    mut p: Painter,
+    ep: AudioEndpoint,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: u32,
+    muted: bool,
+) -> void {
+    let is_virt = ep.is_virtual_cable ||
+        ep.transport == TRANSPORT_VIRTUAL_SONE ||
+        ep.transport == TRANSPORT_VIRTUAL_SYSVAD ||
+        ep.transport == TRANSPORT_VIRTUAL_VBCABLE
+    if is_virt {
+        paint_icon_virtual_bus(mut p, x, y, size, color)
+        return
+    }
+    if ep.flow == FLOW_CAPTURE {
+        paint_icon_mic(mut p, x, y, size, color, muted)
+        return
+    }
+    if name_has_ci(ep.name, "airpods") || name_has_ci(ep.name, "buds") || name_has_ci(ep.name, "earbud") {
+        paint_icon_earbuds(mut p, x, y, size, color)
+        return
+    }
+    let is_bt = ep.is_bluetooth ||
+        ep.transport == TRANSPORT_BLUETOOTH_A2DP ||
+        ep.transport == TRANSPORT_BLUETOOTH_HFP ||
+        name_has_ci(ep.name, "sony") ||
+        name_has_ci(ep.name, "wh-") ||
+        name_has_ci(ep.name, "headphone")
+    if is_bt {
+        paint_icon_headphones(mut p, x, y, size, color)
+        return
+    }
+    paint_icon_speaker(mut p, x, y, size, color, muted)
+}
